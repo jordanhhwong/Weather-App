@@ -440,32 +440,92 @@ function renderSun() {
     </div>`;
 }
 
-/* ---------- weather map (Leaflet + Open-Meteo grid for the selected model) ---------- */
-let map = null, mapLayer = null, mapGrid = null, mapTimer, mapPlayTimer;
-const mapState = { layer: 'temperature_2m', hour: 0 };
+/* ---------- weather map: basemap + colour field + animated wind (Leaflet + Open-Meteo grid) ---------- */
+const BASEMAPS = [
+  { id: 'osm', name: 'Street (OpenStreetMap)', url: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+    opt: { maxZoom: 19, attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors' } },
+  { id: 'light', name: 'Light (CARTO)', url: 'https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png',
+    opt: { subdomains: 'abcd', maxZoom: 19, attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> © <a href="https://carto.com/attributions">CARTO</a>' } },
+  { id: 'sat', name: 'Satellite (Esri)', url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+    opt: { maxZoom: 18, attribution: 'Tiles © Esri — Source: Esri, Maxar, Earthstar Geographics' } },
+  { id: 'topo', name: 'Terrain (OpenTopoMap)', url: 'https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png',
+    opt: { subdomains: 'abc', maxZoom: 17, attribution: '© OpenStreetMap contributors, SRTM | © <a href="https://opentopomap.org">OpenTopoMap</a> (CC-BY-SA)' } }
+];
+const STEP = 6;                 // pixel size of one field cell
+const WIND_PX = 0.1;            // pixels per frame per mph (particle speed)
+const reduceMotion = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
+const GRID_COLS = 13, GRID_ROWS = 9, GRID_TTL = 20 * 60 * 1000;
 
-function tempColor(t) {
-  const stops = [[-15, [120, 80, 200]], [-5, [60, 120, 230]], [0, [80, 190, 230]], [8, [120, 200, 120]], [15, [250, 220, 90]], [25, [245, 150, 60]], [35, [220, 60, 50]]];
-  if (t <= stops[0][0]) return `rgb(${stops[0][1]})`;
+let map = null, markerLayer = null, baseLayer = null, fieldCv = null, partCv = null, mapGrid = null, mapFields = null;
+let mapTimer, mapPlayTimer, tileErrs = 0, tileErrTimer, mapVisible = true;
+const gridCache = {}, gridPending = {};
+const mapState = { layer: 'temperature_2m', hour: 0, anim: !reduceMotion, values: false };
+const P = { parts: [], raf: null, ctx: null, vel: null, vw: 0, vh: 0, W: 0, H: 0 };
+
+const TEMP_STOPS = [[-15, [120, 80, 200]], [-5, [60, 120, 230]], [0, [80, 190, 230]], [8, [120, 200, 120]], [15, [250, 220, 90]], [25, [245, 150, 60]], [35, [220, 60, 50]]];
+const WIND_STOPS = [[0, [98, 113, 184]], [5, [61, 160, 220]], [10, [60, 190, 170]], [15, [120, 200, 90]], [20, [220, 210, 70]], [30, [240, 140, 50]], [40, [230, 70, 60]], [60, [180, 40, 120]]];
+const RAIN_STOPS = [[0.1, [150, 205, 255]], [0.5, [70, 150, 255]], [1, [40, 100, 230]], [2, [90, 60, 200]], [4, [170, 50, 190]], [8, [230, 50, 120]]];
+const CLOUD_STOPS = [[0, [225, 232, 245]], [100, [88, 100, 128]]];
+const LAYERS = {
+  temperature_2m: { key: 'T', stops: TEMP_STOPS, unit: '°C', alpha: () => 175 },
+  precipitation: { key: 'P', stops: RAIN_STOPS, unit: 'mm/h', alpha: v => v < 0.05 ? 0 : 120 + Math.min(1, v / 3) * 100 },
+  wind: { key: 'W', stops: WIND_STOPS, unit: 'mph', alpha: () => 170 },
+  cloud_cover: { key: 'C', stops: CLOUD_STOPS, unit: '%', alpha: v => Math.min(1, Math.max(0, (v - 8) / 70)) * 190 }
+};
+function ramp(stops, v) {
+  if (v <= stops[0][0]) return stops[0][1];
   for (let k = 1; k < stops.length; k++) {
-    if (t <= stops[k][0]) {
-      const [a, ca] = stops[k - 1], [b, cb] = stops[k], u = (t - a) / (b - a);
-      return `rgb(${ca.map((v, n) => Math.round(v + (cb[n] - v) * u))})`;
+    if (v <= stops[k][0]) {
+      const [a, ca] = stops[k - 1], [b, cb] = stops[k], u = (v - a) / (b - a);
+      return [ca[0] + (cb[0] - ca[0]) * u, ca[1] + (cb[1] - ca[1]) * u, ca[2] + (cb[2] - ca[2]) * u];
     }
   }
-  return `rgb(${stops[stops.length - 1][1]})`;
+  return stops[stops.length - 1][1];
 }
+const tempColor = t => `rgb(${ramp(TEMP_STOPS, t).map(Math.round)})`;
 function mapMsg(t) { const m = $('#mapMsg'); m.hidden = !t; m.textContent = t || ''; }
 
+/* ---- basemap ---- */
+function setBase(id, auto) {
+  const b = BASEMAPS.find(x => x.id === id) || BASEMAPS[0];
+  if (baseLayer) map.removeLayer(baseLayer);
+  tileErrs = 0;
+  baseLayer = L.tileLayer(b.url, b.opt).addTo(map);
+  baseLayer.on('tileerror', () => {
+    tileErrs++; clearTimeout(tileErrTimer); tileErrTimer = setTimeout(() => { tileErrs = 0; }, 5000);
+    if (tileErrs >= 6 && navigator.onLine !== false) {
+      tileErrs = 0;
+      const next = BASEMAPS[(BASEMAPS.indexOf(b) + 1) % BASEMAPS.length];
+      mapMsg(`${b.name} unavailable — switched to ${next.name}`); setTimeout(() => mapMsg(''), 5000);
+      $('#mapBase').value = next.id; setBase(next.id, true);
+    }
+  });
+  if (!auto) LS.set('wx.base', b.id);
+  $('#mapBase').value = b.id;
+}
+
+/* ---- init ---- */
 function initMap() {
   if (typeof L === 'undefined') { $('#map').innerHTML = '<p class="muted" style="padding:16px">Map needs an internet connection.</p>'; return; }
+  $('#mapBase').innerHTML = BASEMAPS.map(b => `<option value="${b.id}">${esc(b.name)}</option>`).join('');
+  $('#mapAnim').checked = mapState.anim;
   map = L.map('map', { zoomControl: false, minZoom: 3, maxZoom: 9, worldCopyJump: true }).setView([state.loc.lat, state.loc.lon], 7);
-  L.tileLayer('https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png', {
-    attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> © <a href="https://carto.com/attributions">CARTO</a>', subdomains: 'abcd'
-  }).addTo(map);
   L.control.zoom({ position: 'topright' }).addTo(map);
-  mapLayer = L.layerGroup().addTo(map);
-  map.on('moveend', () => { clearTimeout(mapTimer); mapTimer = setTimeout(loadGrid, 700); updateVentusky(); });
+  setBase(LS.get('wx.base', 'osm'), true);
+  const mk = (name, z) => { const p = map.createPane(name); p.style.zIndex = z; p.style.pointerEvents = 'none'; const c = document.createElement('canvas'); c.className = 'mapcv'; p.appendChild(c); return c; };
+  fieldCv = mk('wxfield', 250); partCv = mk('wxparticles', 260);
+  P.ctx = partCv.getContext('2d');
+  markerLayer = L.layerGroup().addTo(map);
+
+  map.on('zoomstart', () => { fieldCv.style.visibility = 'hidden'; stopParticles(true); });
+  map.on('movestart', () => stopParticles(true));
+  map.on('moveend', () => { redrawAll(); clearTimeout(mapTimer); mapTimer = setTimeout(loadGrid, 700); updateVentusky(); });
+  map.on('resize', redrawAll);
+  map.on('click', probe);
+  if ('IntersectionObserver' in window) {
+    new IntersectionObserver(es => { mapVisible = es[0].isIntersecting; mapVisible ? startParticles() : stopParticles(false); }).observe($('#map'));
+  }
+  document.addEventListener('visibilitychange', () => document.hidden ? stopParticles(false) : startParticles());
   updateVentusky();
 }
 function updateVentusky() {
@@ -474,67 +534,191 @@ function updateVentusky() {
   $('#ventuskyLink').href = `https://www.ventusky.com/?p=${c.lat.toFixed(2)};${c.lng.toFixed(2)};${z}&l=${layer}`;
 }
 
+/* ---- data ---- */
 async function loadGrid() {
   if (!map) return;
-  const b = map.getBounds().pad(-0.06), cols = 7, rows = 5, lats = [], lons = [];
-  const wrapLon = v => ((v + 540) % 360) - 180;
-  for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) {
-    lats.push(+(b.getSouth() + (b.getNorth() - b.getSouth()) * r / (rows - 1)).toFixed(3));
-    lons.push(+wrapLon(b.getWest() + (b.getEast() - b.getWest()) * c / (cols - 1)).toFixed(3));
+  const b = map.getBounds().pad(0.04);
+  const south = Math.max(-85, b.getSouth()), north = Math.min(85, b.getNorth()), west = b.getWest(), east = b.getEast();
+  const key = [state.model, south.toFixed(1), north.toFixed(1), west.toFixed(1), east.toFixed(1)].join('|');
+  const hit = gridCache[key];
+  if (hit && Date.now() - hit.ts < GRID_TTL) { useGrid(hit.g); return; }
+  if (gridPending[key]) return;
+  const lats = [], lons = [], wrap = v => ((v + 540) % 360) - 180;
+  for (let r = 0; r < GRID_ROWS; r++) for (let c = 0; c < GRID_COLS; c++) {
+    lats.push(+(south + (north - south) * r / (GRID_ROWS - 1)).toFixed(3));
+    lons.push(+wrap(west + (east - west) * c / (GRID_COLS - 1)).toFixed(3));
   }
-  const clampLat = v => Math.max(-89, Math.min(89, v));
-  const url = `https://api.open-meteo.com/v1/forecast?latitude=${lats.map(clampLat).join(',')}&longitude=${lons.join(',')}` +
+  const url = `https://api.open-meteo.com/v1/forecast?latitude=${lats.join(',')}&longitude=${lons.join(',')}` +
     `&timezone=GMT&wind_speed_unit=mph&models=${state.model}&forecast_days=3` +
     `&hourly=temperature_2m,precipitation,wind_speed_10m,wind_direction_10m,cloud_cover`;
-  const key = state.model + '|' + url.length;
   mapMsg('Loading map data…');
+  gridPending[key] = true;
   try {
-    const j = await getJSON(url);
-    const arr = Array.isArray(j) ? j : [j];
+    const j = await getJSON(url), arr = Array.isArray(j) ? j : [j];
     const nowKey = new Date().toISOString().slice(0, 13) + ':00';
     let start = arr[0].hourly.time.indexOf(nowKey); if (start < 0) start = 0;
-    mapGrid = { arr, lats: lats.map(clampLat), lons, start, key };
-    const maxH = Math.min(71, arr[0].hourly.time.length - start - 1);
-    $('#mapHour').max = maxH; if (mapState.hour > maxH) mapState.hour = maxH;
-    $('#mapModel').textContent = '· ' + modelInfo(state.model).name;
+    const g = { south, north, west, east, rows: GRID_ROWS, cols: GRID_COLS, arr, start, model: state.model };
+    gridCache[key] = { ts: Date.now(), g };
+    if (state.model === g.model) useGrid(g);
     mapMsg('');
-    drawMap();
-  } catch (e) {
-    mapMsg('Map data unavailable');
-  }
+  } catch (e) { mapMsg('Map data unavailable'); }
+  finally { delete gridPending[key]; }
+}
+function useGrid(g) {
+  mapGrid = g;
+  const maxH = Math.min(71, g.arr[0].hourly.time.length - g.start - 1);
+  $('#mapHour').max = maxH; if (mapState.hour > maxH) mapState.hour = maxH;
+  $('#mapModel').textContent = '· ' + modelInfo(g.model).name;
+  drawMap();
+}
+function buildFields(k) {
+  const g = mapGrid, n = g.arr.length, F = { T: new Float32Array(n), P: new Float32Array(n), W: new Float32Array(n), C: new Float32Array(n), U: new Float32Array(n), V: new Float32Array(n) };
+  g.arr.forEach((p, i) => {
+    const h = p.hourly || {}, v = a => (a && a[k] != null) ? a[k] : NaN;
+    F.T[i] = v(h.temperature_2m); F.P[i] = v(h.precipitation); F.C[i] = v(h.cloud_cover);
+    const ws = v(h.wind_speed_10m), wd = v(h.wind_direction_10m) * Math.PI / 180;
+    F.W[i] = ws; F.U[i] = -ws * Math.sin(wd); F.V[i] = -ws * Math.cos(wd);
+  });
+  return F;
+}
+function sampleF(F, lat, lon) {
+  const g = mapGrid; if (!g) return NaN;
+  lon = g.west + (((lon - g.west) % 360) + 360) % 360;
+  const fr = (lat - g.south) / (g.north - g.south) * (g.rows - 1), fc = (lon - g.west) / (g.east - g.west) * (g.cols - 1);
+  if (!(fr >= 0 && fc >= 0 && fr <= g.rows - 1 && fc <= g.cols - 1)) return NaN;
+  const r0 = Math.min(g.rows - 2, Math.floor(fr)), c0 = Math.min(g.cols - 2, Math.floor(fc)), tr = fr - r0, tc = fc - c0, i = r0 * g.cols + c0;
+  return (F[i] * (1 - tc) + F[i + 1] * tc) * (1 - tr) + (F[i + g.cols] * (1 - tc) + F[i + g.cols + 1] * tc) * tr;
 }
 
+/* ---- drawing ---- */
+function placeCanvas(cv, size) {
+  cv.width = size.x; cv.height = size.y;
+  L.DomUtil.setPosition(cv, map.containerPointToLayerPoint([0, 0]));
+}
+const off = document.createElement('canvas');
 function drawMap() {
   if (!map || !mapGrid) return;
-  const { arr, lats, lons, start } = mapGrid, k = start + mapState.hour, lay = mapState.layer;
-  mapLayer.clearLayers();
-  const z = map.getZoom(), size = z <= 5 ? 34 : 42;
-  arr.forEach((p, n) => {
-    const h = p.hourly; if (!h) return;
-    const t = h.temperature_2m[k], pr = h.precipitation[k], ws = h.wind_speed_10m[k], wd = h.wind_direction_10m[k], cl = h.cloud_cover[k];
-    let html = '', cls = 'mk', style = '', sz = size, tip = '';
-    if (lay === 'temperature_2m') { if (t == null) return; html = Math.round(t) + '°'; style = `background:${tempColor(t)}`; tip = `${t.toFixed(1)}°C`; }
-    else if (lay === 'precipitation') {
-      if (pr == null) return; const r = Math.min(1, pr / 4);
-      html = pr >= 0.1 ? pr.toFixed(1) : ''; sz = pr < 0.1 ? 10 : 26 + r * 22;
-      style = pr < 0.1 ? 'background:rgba(150,160,180,.35)' : `background:rgba(${Math.round(70 - r * 40)},${Math.round(140 - r * 70)},${Math.round(235 - r * 20)},${.55 + r * .4});color:#fff`; tip = `${pr.toFixed(1)} mm/h`;
-    } else if (lay === 'wind') {
-      if (ws == null) return; cls = 'mk mk-w';
-      html = `<svg viewBox="0 0 16 16" style="transform:rotate(${(wd + 180) % 360}deg)"><path d="M8 1l5 13-5-3-5 3z"/></svg><span>${Math.round(ws)}</span>`; sz = 40; tip = `${Math.round(ws)} mph ${compass(wd)}`;
-    } else { if (cl == null) return; html = Math.round(cl) + '%'; const g = Math.round(235 - cl * 1.3); style = `background:rgb(${g},${g + 4},${g + 12});color:${cl > 60 ? '#fff' : '#111'}`; tip = `${Math.round(cl)}% cloud`; }
-    const icon = L.divIcon({ className: '', html: `<div class="${cls}" style="width:${sz}px;height:${sz}px;${style}">${html}</div>`, iconSize: [sz, sz], iconAnchor: [sz / 2, sz / 2] });
-    L.marker([lats[n], lons[n]], { icon, keyboard: false }).bindTooltip(tip).addTo(mapLayer);
-  });
-  const when = new Date(arr[0].hourly.time[k] + ':00Z');
+  const g = mapGrid, k = g.start + mapState.hour;
+  mapFields = buildFields(k);
+  const when = new Date(g.arr[0].hourly.time[k] + ':00Z');
   $('#mapTime').textContent = when.toLocaleString('en-GB', { weekday: 'short', hour: '2-digit', minute: '2-digit' });
   $('#mapHour').value = mapState.hour;
+  redrawAll();
+}
+function redrawAll() {
+  if (!map) return;
+  drawField(); drawLegend(); drawMarkers(); resetParticles();
+}
+function drawField() {
+  if (!mapGrid || !mapFields) return;
+  const size = map.getSize(), w = Math.ceil(size.x / STEP), h = Math.ceil(size.y / STEP);
+  placeCanvas(fieldCv, size);
+  off.width = w; off.height = h;
+  const octx = off.getContext('2d'), img = octx.createImageData(w, h);
+  const L_ = LAYERS[mapState.layer], F = mapFields, vel = new Float32Array(w * h * 2), k = WIND_PX;
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const ll = map.containerPointToLatLng([x * STEP + STEP / 2, y * STEP + STEP / 2]);
+    const i = y * w + x, val = sampleF(F[L_.key], ll.lat, ll.lng);
+    if (val === val) {
+      const c = ramp(L_.stops, val), a = L_.alpha(val), o = i * 4;
+      img.data[o] = c[0]; img.data[o + 1] = c[1]; img.data[o + 2] = c[2]; img.data[o + 3] = a;
+    }
+    const u = sampleF(F.U, ll.lat, ll.lng), v = sampleF(F.V, ll.lat, ll.lng);
+    vel[i * 2] = u * k; vel[i * 2 + 1] = -v * k;       // NaN where there's no data
+  }
+  octx.putImageData(img, 0, 0);
+  const ctx = fieldCv.getContext('2d');
+  ctx.clearRect(0, 0, fieldCv.width, fieldCv.height);
+  ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(off, 0, 0, w, h, 0, 0, w * STEP, h * STEP);
+  fieldCv.style.visibility = 'visible';
+  P.vel = vel; P.vw = w; P.vh = h;
+}
+function drawLegend() {
+  const L_ = LAYERS[mapState.layer], s = L_.stops, lo = s[0][0], hi = s[s.length - 1][0];
+  const grad = s.map(([v, c]) => `rgb(${c.map(Math.round)}) ${((v - lo) / (hi - lo) * 100).toFixed(1)}%`).join(',');
+  $('#mapLegend').innerHTML = `<div class="lg" style="background:linear-gradient(90deg,${grad})"></div><div class="lgl"><span>${lo}</span><span>${L_.unit}</span><span>${hi}${mapState.layer === 'precipitation' || mapState.layer === 'wind' ? '+' : ''}</span></div>`;
+}
+function drawMarkers() {
+  markerLayer.clearLayers();
+  if (!mapState.values || !mapGrid || !mapFields) return;
+  const g = mapGrid, F = mapFields, lay = mapState.layer, vb = map.getBounds();
+  const size = map.getZoom() <= 5 ? 32 : 40;
+  for (let r = 0; r < g.rows; r += 2) for (let c = 0; c < g.cols; c += 2) {
+    const i = r * g.cols + c, lat = g.south + (g.north - g.south) * r / (g.rows - 1), lon = g.west + (g.east - g.west) * c / (g.cols - 1);
+    if (!vb.contains([lat, lon])) continue;
+    const t = F.T[i], pr = F.P[i], ws = F.W[i], cl = F.C[i];
+    let html = '', cls = 'mk', style = '', sz = size, tip = '';
+    if (lay === 'temperature_2m') { if (t !== t) continue; html = Math.round(t) + '°'; style = `background:${tempColor(t)}`; tip = `${t.toFixed(1)}°C`; }
+    else if (lay === 'precipitation') {
+      if (pr !== pr) continue; html = pr >= 0.1 ? pr.toFixed(1) : '';
+      sz = pr < 0.1 ? 10 : 26 + Math.min(1, pr / 4) * 18; style = pr < 0.1 ? 'background:rgba(150,160,180,.4)' : 'background:rgba(40,100,230,.85);color:#fff'; tip = `${pr.toFixed(1)} mm/h`;
+    } else if (lay === 'wind') {
+      if (ws !== ws) continue; cls = 'mk mk-w'; const d = (Math.atan2(-F.U[i], -F.V[i]) * 180 / Math.PI + 360) % 360;
+      html = `<svg viewBox="0 0 16 16" style="transform:rotate(${(d + 180) % 360}deg)"><path d="M8 1l5 13-5-3-5 3z"/></svg><span>${Math.round(ws)}</span>`; sz = 40; tip = `${Math.round(ws)} mph ${compass(d)}`;
+    } else { if (cl !== cl) continue; html = Math.round(cl) + '%'; const gg = Math.round(235 - cl * 1.3); style = `background:rgb(${gg},${gg + 4},${gg + 12});color:${cl > 60 ? '#fff' : '#111'}`; tip = `${Math.round(cl)}% cloud`; }
+    const icon = L.divIcon({ className: '', html: `<div class="${cls}" style="width:${sz}px;height:${sz}px;${style}">${html}</div>`, iconSize: [sz, sz], iconAnchor: [sz / 2, sz / 2] });
+    L.marker([lat, lon], { icon, keyboard: false }).bindTooltip(tip).addTo(markerLayer);
+  }
+}
+function probe(e) {
+  if (!mapGrid || !mapFields) return;
+  const F = mapFields, a = e.latlng, s = f => sampleF(F[f], a.lat, a.lng);
+  const t = s('T'), pr = s('P'), ws = s('W'), cl = s('C'), u = s('U'), v = s('V');
+  if (t !== t) return;
+  const d = (Math.atan2(-u, -v) * 180 / Math.PI + 360) % 360;
+  L.popup({ closeButton: false, className: 'probe' }).setLatLng(a).setContent(
+    `<b>${$('#mapTime').textContent}</b><br>Temp ${t.toFixed(1)}°C<br>Rain ${pr.toFixed(1)} mm/h<br>Wind ${Math.round(ws)} mph ${compass(d)}<br>Cloud ${Math.round(cl)}%`).openOn(map);
 }
 
+/* ---- wind particles ---- */
+function stopParticles(clear) {
+  if (P.raf) { cancelAnimationFrame(P.raf); P.raf = null; }
+  if (clear && P.ctx) P.ctx.clearRect(0, 0, partCv.width, partCv.height);
+}
+function spawn(p) { p.x = Math.random() * P.W; p.y = Math.random() * P.H; p.age = 0; p.life = 50 + Math.random() * 90; return p; }
+function resetParticles() {
+  if (!map) return;
+  stopParticles(true);
+  const size = map.getSize(); placeCanvas(partCv, size); P.W = size.x; P.H = size.y;
+  const n = Math.max(300, Math.min(2200, Math.round(size.x * size.y / 420)));
+  P.parts = Array.from({ length: n }, () => { const p = spawn({}); p.age = Math.floor(Math.random() * p.life); return p; });
+  startParticles();
+}
+function startParticles() {
+  if (P.raf || !map || !mapState.anim || document.hidden || !mapVisible || !P.vel) return;
+  P.raf = requestAnimationFrame(frame);
+}
+function frame() {
+  P.raf = null;
+  if (!mapState.anim || document.hidden || !mapVisible || !P.vel) return;
+  const c = P.ctx, vel = P.vel, vw = P.vw, vh = P.vh;
+  c.globalCompositeOperation = 'destination-out'; c.fillStyle = 'rgba(0,0,0,0.07)'; c.fillRect(0, 0, P.W, P.H);
+  c.globalCompositeOperation = 'source-over';
+  c.lineWidth = 1.4; c.lineCap = 'round';
+  c.strokeStyle = (mapState.layer === 'cloud_cover') ? 'rgba(29,29,78,.75)' : 'rgba(255,255,255,.85)';
+  c.beginPath();
+  for (const p of P.parts) {
+    const ix = (p.x / STEP) | 0, iy = (p.y / STEP) | 0;
+    if (ix < 0 || iy < 0 || ix >= vw || iy >= vh) { spawn(p); continue; }
+    const vi = (iy * vw + ix) * 2, vx = vel[vi], vy = vel[vi + 1];
+    if (vx !== vx || vy !== vy) { spawn(p); continue; }
+    const nx = p.x + vx, ny = p.y + vy;
+    c.moveTo(p.x, p.y); c.lineTo(nx, ny);
+    p.x = nx; p.y = ny;
+    if (++p.age > p.life) spawn(p);
+  }
+  c.stroke();
+  P.raf = requestAnimationFrame(frame);
+}
+
+/* ---- controls ---- */
 $('#mapLayers').addEventListener('click', e => {
   const b = e.target.closest('[data-l]'); if (!b) return;
   mapState.layer = b.dataset.l;
   document.querySelectorAll('#mapLayers button').forEach(x => x.classList.toggle('on', x === b));
-  drawMap(); updateVentusky();
+  if (map) { drawField(); drawLegend(); drawMarkers(); }
+  updateVentusky();
 });
 $('#mapHour').addEventListener('input', e => { mapState.hour = +e.target.value; drawMap(); });
 $('#mapPlay').addEventListener('click', () => {
@@ -544,8 +728,11 @@ $('#mapPlay').addEventListener('click', () => {
   mapPlayTimer = setInterval(() => {
     const max = +$('#mapHour').max;
     mapState.hour = mapState.hour >= max ? 0 : mapState.hour + 1; drawMap();
-  }, 450);
+  }, 600);
 });
+$('#mapAnim').addEventListener('change', e => { mapState.anim = e.target.checked; if (mapState.anim) { resetParticles(); } else stopParticles(true); });
+$('#mapVals').addEventListener('change', e => { mapState.values = e.target.checked; drawMarkers(); });
+$('#mapBase').addEventListener('change', e => { if (map) setBase(e.target.value, false); });
 
 /* ---------- places ---------- */
 function setLocation(loc) {

@@ -79,7 +79,13 @@
       <button data-l="wind">Wind</button>
       <button data-l="cloud_cover">Cloud</button>
     </div>
+    <div class="mapctl">
+      <label class="chk"><input type="checkbox" id="mapAnim"> Animate wind</label>
+      <label class="chk"><input type="checkbox" id="mapVals"> Show values</label>
+      <label class="chk">Basemap <select id="mapBase"></select></label>
+    </div>
     <div class="mapwrap"><div id="map" aria-label="Weather map"></div><div id="mapMsg" class="mapmsg" hidden></div></div>
+    <div id="mapLegend" class="maplegend"></div>
     <div class="slider">
       <button id="mapPlay" type="button" aria-label="Play">▶</button>
       <input id="mapHour" type="range" min="0" max="71" value="0" aria-label="Forecast hour">
