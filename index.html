@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Weather</title>
+<meta name="theme-color" content="#1d1d4e">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon-192.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <div class="top-inner">
+    <div class="brand">Weather</div>
+    <form id="searchForm" class="search" autocomplete="off">
+      <input id="searchInput" type="search" placeholder="Search for a place" aria-label="Search for a place">
+      <button type="submit" aria-label="Search">Search</button>
+      <button type="button" id="locateBtn" title="Use my location" aria-label="Use my location">&#9678;</button>
+      <ul id="results" class="results" hidden></ul>
+    </form>
+  </div>
+</header>
+
+<main>
+  <section class="hero">
+    <div class="wrap">
+      <div class="hero-head">
+        <div>
+          <h1 id="place">Loading…</h1>
+          <p class="sub" id="updated"></p>
+        </div>
+        <div class="saved" id="saved"></div>
+      </div>
+      <div class="hero-now" id="now"></div>
+    </div>
+  </section>
+
+  <section class="modelbar">
+    <div class="wrap">
+      <label for="modelSelect">Forecast model</label>
+      <div class="chips" id="models" role="tablist"></div>
+      <p class="modelnote" id="modelNote"></p>
+    </div>
+  </section>
+
+  <nav class="days" aria-label="Forecast days"><div class="wrap"><div class="daystrip" id="days"></div></div></nav>
+
+  <section class="wrap panel">
+    <div class="panel-head">
+      <h2 id="dayTitle">Hourly forecast</h2>
+      <div class="sun" id="sun"></div>
+    </div>
+    <div class="grid-scroll" id="gridScroll"><table class="grid" id="grid"></table></div>
+  </section>
+
+  <section class="wrap panel">
+    <h2>Temperature &amp; rain, selected day</h2>
+    <div id="dayChart" class="chart"></div>
+  </section>
+
+  <section class="wrap panel">
+    <h2>Compare models <span class="muted">(next 72 hours)</span></h2>
+    <div class="tabs2" id="cmpTabs">
+      <button data-v="temperature_2m" class="on">Temperature</button>
+      <button data-v="precipitation">Rain</button>
+      <button data-v="wind_speed_10m">Wind</button>
+    </div>
+    <div id="cmpChart" class="chart"></div>
+    <div class="legend" id="cmpLegend"></div>
+  </section>
+
+  <footer class="wrap foot">
+    Data: <a href="https://open-meteo.com/" target="_blank" rel="noopener">Open-Meteo</a> (CC BY 4.0) — national model outputs from DWD, ECMWF, NOAA, UK Met Office, Météo-France and others.
+    For personal use. Not an official forecast.
+  </footer>
+</main>
+<script src="app.js"></script>
+</body>
+</html>
