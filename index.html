@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>"It is a relief to know that behind the grey clouds the sun still shines above - Sam Jones"</title>
+<title>Weather</title>
 <meta name="theme-color" content="#1d1d4e">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
@@ -16,7 +16,7 @@
 <body>
 <header class="top">
   <div class="top-inner">
-    <div class="brand">"It is a relief to know that behind the grey clouds the sun still shines above - Sam Jones"</div>
+    <div class="brand">Weather</div>
     <form id="searchForm" class="search" autocomplete="off">
       <input id="searchInput" type="search" placeholder="Search for a place" aria-label="Search for a place">
       <button type="submit" aria-label="Search">Search</button>
@@ -82,14 +82,26 @@
     <div class="mapctl">
       <label class="chk"><input type="checkbox" id="mapAnim"> Animate wind</label>
       <label class="chk"><input type="checkbox" id="mapVals"> Show values</label>
+      <label class="chk"><input type="checkbox" id="mapAuto"> Auto-scale colours</label>
       <label class="chk">Basemap <select id="mapBase"></select></label>
     </div>
     <div class="mapwrap"><div id="map" aria-label="Weather map"></div><div id="mapMsg" class="mapmsg" hidden></div></div>
     <div id="mapLegend" class="maplegend"></div>
-    <div class="slider">
+    <div class="datebar">
+      <button id="mapPrevDay" type="button" aria-label="Previous day">◀</button>
+      <input id="mapDate" type="date" aria-label="Map date">
+      <button id="mapNextDay" type="button" aria-label="Next day">▶</button>
+      <button id="mapToday" type="button">Today</button>
+      <span id="mapTime" class="maptime"></span>
+    </div>
+    <div class="tl-row">
       <button id="mapPlay" type="button" aria-label="Play">▶</button>
-      <input id="mapHour" type="range" min="0" max="71" value="0" aria-label="Forecast hour">
-      <span id="mapTime"></span>
+      <div id="timeline" class="timeline" tabindex="0" role="slider" aria-label="Forecast time">
+        <div class="tl-days" id="tlDays"></div>
+        <div class="tl-ticks" id="tlTicks"></div>
+        <div class="tl-now" id="tlNow" hidden></div>
+        <div class="tl-handle" id="tlHandle"><span id="tlBubble"></span></div>
+      </div>
     </div>
   </section>
 

@@ -459,7 +459,9 @@ const GRID_COLS = 13, GRID_ROWS = 9, GRID_TTL = 20 * 60 * 1000;
 let map = null, markerLayer = null, baseLayer = null, fieldCv = null, partCv = null, mapGrid = null, mapFields = null;
 let mapTimer, mapPlayTimer, tileErrs = 0, tileErrTimer, mapVisible = true;
 const gridCache = {}, gridPending = {};
-const mapState = { layer: 'temperature_2m', hour: 0, anim: !reduceMotion, values: false };
+const pad2 = n => String(n).padStart(2, '0');
+const isoLocal = d => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+const mapState = { layer: 'temperature_2m', hour: 0, hod: new Date().getHours(), date: isoLocal(new Date()), anim: !reduceMotion, values: false, auto: false, range: null };
 const P = { parts: [], raf: null, ctx: null, vel: null, vw: 0, vh: 0, W: 0, H: 0 };
 
 const TEMP_STOPS = [[-15, [120, 80, 200]], [-5, [60, 120, 230]], [0, [80, 190, 230]], [8, [120, 200, 120]], [15, [250, 220, 90]], [25, [245, 150, 60]], [35, [220, 60, 50]]];
@@ -509,7 +511,9 @@ function initMap() {
   if (typeof L === 'undefined') { $('#map').innerHTML = '<p class="muted" style="padding:16px">Map needs an internet connection.</p>'; return; }
   $('#mapBase').innerHTML = BASEMAPS.map(b => `<option value="${b.id}">${esc(b.name)}</option>`).join('');
   $('#mapAnim').checked = mapState.anim;
-  map = L.map('map', { zoomControl: false, minZoom: 3, maxZoom: 9, worldCopyJump: true }).setView([state.loc.lat, state.loc.lon], 7);
+  { const dt = new Date(), lo = new Date(dt.getFullYear(), dt.getMonth(), dt.getDate() - 7), hi = new Date(dt.getFullYear(), dt.getMonth(), dt.getDate() + 15);
+    const inp = $('#mapDate'); inp.min = isoLocal(lo); inp.max = isoLocal(hi); inp.value = mapState.date; }
+  map = L.map('map', { zoomControl: false, minZoom: 3, maxZoom: 13, worldCopyJump: true }).setView([state.loc.lat, state.loc.lon], 7);
   L.control.zoom({ position: 'topright' }).addTo(map);
   setBase(LS.get('wx.base', 'osm'), true);
   const mk = (name, z) => { const p = map.createPane(name); p.style.zIndex = z; p.style.pointerEvents = 'none'; const c = document.createElement('canvas'); c.className = 'mapcv'; p.appendChild(c); return c; };
@@ -520,7 +524,7 @@ function initMap() {
   map.on('zoomstart', () => { fieldCv.style.visibility = 'hidden'; stopParticles(true); });
   map.on('movestart', () => stopParticles(true));
   map.on('moveend', () => { redrawAll(); clearTimeout(mapTimer); mapTimer = setTimeout(loadGrid, 700); updateVentusky(); });
-  map.on('resize', redrawAll);
+  map.on('resize', () => redrawAll());
   map.on('click', probe);
   if ('IntersectionObserver' in window) {
     new IntersectionObserver(es => { mapVisible = es[0].isIntersecting; mapVisible ? startParticles() : stopParticles(false); }).observe($('#map'));
@@ -535,13 +539,19 @@ function updateVentusky() {
 }
 
 /* ---- data ---- */
+function mapWindow() {
+  const [y, m, d] = mapState.date.split('-').map(Number);
+  const st = new Date(y, m - 1, d, 0, 0, 0), en = new Date(st.getTime() + 71 * 3600e3), limit = new Date(Date.now() + 15 * 86400e3);
+  const iso = t => t.toISOString().slice(0, 10), last = iso(en > limit ? limit : en);
+  return { st, startDate: iso(st), endDate: last < iso(st) ? iso(st) : last };
+}
 async function loadGrid() {
   if (!map) return;
-  const b = map.getBounds().pad(0.04);
+  const w = mapWindow(), b = map.getBounds().pad(0.04), date = mapState.date, model = state.model;
   const south = Math.max(-85, b.getSouth()), north = Math.min(85, b.getNorth()), west = b.getWest(), east = b.getEast();
-  const key = [state.model, south.toFixed(1), north.toFixed(1), west.toFixed(1), east.toFixed(1)].join('|');
+  const key = [model, w.startDate, w.endDate, south.toFixed(1), north.toFixed(1), west.toFixed(1), east.toFixed(1)].join('|');
   const hit = gridCache[key];
-  if (hit && Date.now() - hit.ts < GRID_TTL) { useGrid(hit.g); return; }
+  if (hit && Date.now() - hit.ts < GRID_TTL) { mapMsg(''); useGrid(hit.g); return; }
   if (gridPending[key]) return;
   const lats = [], lons = [], wrap = v => ((v + 540) % 360) - 180;
   for (let r = 0; r < GRID_ROWS; r++) for (let c = 0; c < GRID_COLS; c++) {
@@ -549,26 +559,31 @@ async function loadGrid() {
     lons.push(+wrap(west + (east - west) * c / (GRID_COLS - 1)).toFixed(3));
   }
   const url = `https://api.open-meteo.com/v1/forecast?latitude=${lats.join(',')}&longitude=${lons.join(',')}` +
-    `&timezone=GMT&wind_speed_unit=mph&models=${state.model}&forecast_days=3` +
+    `&timezone=GMT&wind_speed_unit=mph&models=${model}&start_date=${w.startDate}&end_date=${w.endDate}` +
     `&hourly=temperature_2m,precipitation,wind_speed_10m,wind_direction_10m,cloud_cover`;
   mapMsg('Loading map data…');
   gridPending[key] = true;
   try {
-    const j = await getJSON(url), arr = Array.isArray(j) ? j : [j];
-    const nowKey = new Date().toISOString().slice(0, 13) + ':00';
-    let start = arr[0].hourly.time.indexOf(nowKey); if (start < 0) start = 0;
-    const g = { south, north, west, east, rows: GRID_ROWS, cols: GRID_COLS, arr, start, model: state.model };
+    const j = await getJSON(url), arr = Array.isArray(j) ? j : [j], times = arr[0].hourly.time;
+    const wk = w.st.toISOString().slice(0, 13) + ':00';
+    let start = times.indexOf(wk); if (start < 0) start = 0;
+    const g = { south, north, west, east, rows: GRID_ROWS, cols: GRID_COLS, arr, start, H: Math.min(72, times.length - start), startMs: Date.parse(times[start] + ':00Z'), model, date };
     gridCache[key] = { ts: Date.now(), g };
-    if (state.model === g.model) useGrid(g);
-    mapMsg('');
-  } catch (e) { mapMsg('Map data unavailable'); }
-  finally { delete gridPending[key]; }
+    if (state.model === model && mapState.date === date) { useGrid(g); mapMsg(''); }
+  } catch (e) {
+    mapMsg(('Map data unavailable — ' + (e.message || '')).slice(0, 90)); setTimeout(() => mapMsg(''), 7000);
+  } finally { delete gridPending[key]; }
 }
 function useGrid(g) {
+  const same = mapGrid && mapGrid.startMs === g.startMs && mapGrid.H === g.H;
   mapGrid = g;
-  const maxH = Math.min(71, g.arr[0].hourly.time.length - g.start - 1);
-  $('#mapHour').max = maxH; if (mapState.hour > maxH) mapState.hour = maxH;
   $('#mapModel').textContent = '· ' + modelInfo(g.model).name;
+  if (!same) {
+    let idx = -1;
+    for (let i = 0; i < g.H; i++) if (new Date(g.startMs + i * 3600e3).getHours() === mapState.hod) { idx = i; break; }
+    mapState.hour = idx >= 0 ? idx : Math.min(g.H - 1, mapState.hod);
+    buildTimeline();
+  } else mapState.hour = Math.min(mapState.hour, g.H - 1);
   drawMap();
 }
 function buildFields(k) {
@@ -596,18 +611,23 @@ function placeCanvas(cv, size) {
   L.DomUtil.setPosition(cv, map.containerPointToLayerPoint([0, 0]));
 }
 const off = document.createElement('canvas');
-function drawMap() {
-  if (!map || !mapGrid) return;
-  const g = mapGrid, k = g.start + mapState.hour;
-  mapFields = buildFields(k);
-  const when = new Date(g.arr[0].hourly.time[k] + ':00Z');
-  $('#mapTime').textContent = when.toLocaleString('en-GB', { weekday: 'short', hour: '2-digit', minute: '2-digit' });
-  $('#mapHour').value = mapState.hour;
-  redrawAll();
+function timeLabel(h) {
+  return new Date(mapGrid.startMs + (h == null ? mapState.hour : h) * 3600e3).toLocaleString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
 }
-function redrawAll() {
+function drawMap(keep) {
+  if (!map || !mapGrid) return;
+  const g = mapGrid;
+  mapState.hour = Math.max(0, Math.min(g.H - 1, mapState.hour));
+  mapFields = buildFields(g.start + mapState.hour);
+  mapState.hod = new Date(g.startMs + mapState.hour * 3600e3).getHours();
+  $('#mapTime').textContent = timeLabel();
+  updateTimeline();
+  redrawAll(keep);
+}
+function redrawAll(keep) {
   if (!map) return;
-  drawField(); drawLegend(); drawMarkers(); resetParticles();
+  drawField(); drawLegend(); drawMarkers();
+  if (keep === true && P.parts.length) startParticles(); else resetParticles();
 }
 function drawField() {
   if (!mapGrid || !mapFields) return;
@@ -615,16 +635,30 @@ function drawField() {
   placeCanvas(fieldCv, size);
   off.width = w; off.height = h;
   const octx = off.getContext('2d'), img = octx.createImageData(w, h);
-  const L_ = LAYERS[mapState.layer], F = mapFields, vel = new Float32Array(w * h * 2), k = WIND_PX;
+  const L_ = LAYERS[mapState.layer], F = mapFields, vel = new Float32Array(w * h * 2), k = WIND_PX, vals = new Float32Array(w * h);
+  let vmin = Infinity, vmax = -Infinity;
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
     const ll = map.containerPointToLatLng([x * STEP + STEP / 2, y * STEP + STEP / 2]);
     const i = y * w + x, val = sampleF(F[L_.key], ll.lat, ll.lng);
-    if (val === val) {
-      const c = ramp(L_.stops, val), a = L_.alpha(val), o = i * 4;
-      img.data[o] = c[0]; img.data[o + 1] = c[1]; img.data[o + 2] = c[2]; img.data[o + 3] = a;
-    }
+    vals[i] = val;
+    if (val === val) { if (val < vmin) vmin = val; if (val > vmax) vmax = val; }
     const u = sampleF(F.U, ll.lat, ll.lng), v = sampleF(F.V, ll.lat, ll.lng);
     vel[i * 2] = u * k; vel[i * 2 + 1] = -v * k;       // NaN where there's no data
+  }
+  // colour scale: fixed, or stretched to what's currently in view
+  const st = L_.stops, flo = st[0][0], fhi = st[st.length - 1][0];
+  let lo = flo, hi = fhi;
+  if (mapState.auto && vmax > vmin) {
+    lo = vmin; hi = vmax;
+    const span = (fhi - flo) * 0.1;
+    if (hi - lo < span) { const mid = (hi + lo) / 2; lo = mid - span / 2; hi = mid + span / 2; }
+  }
+  mapState.range = [lo, hi];
+  for (let i = 0; i < w * h; i++) {
+    const val = vals[i]; if (val !== val) continue;
+    const mv = flo + Math.min(1, Math.max(0, (val - lo) / (hi - lo))) * (fhi - flo);
+    const c = ramp(st, mv), o = i * 4;
+    img.data[o] = c[0]; img.data[o + 1] = c[1]; img.data[o + 2] = c[2]; img.data[o + 3] = L_.alpha(val);
   }
   octx.putImageData(img, 0, 0);
   const ctx = fieldCv.getContext('2d');
@@ -635,16 +669,20 @@ function drawField() {
   P.vel = vel; P.vw = w; P.vh = h;
 }
 function drawLegend() {
-  const L_ = LAYERS[mapState.layer], s = L_.stops, lo = s[0][0], hi = s[s.length - 1][0];
-  const grad = s.map(([v, c]) => `rgb(${c.map(Math.round)}) ${((v - lo) / (hi - lo) * 100).toFixed(1)}%`).join(',');
-  $('#mapLegend').innerHTML = `<div class="lg" style="background:linear-gradient(90deg,${grad})"></div><div class="lgl"><span>${lo}</span><span>${L_.unit}</span><span>${hi}${mapState.layer === 'precipitation' || mapState.layer === 'wind' ? '+' : ''}</span></div>`;
+  const L_ = LAYERS[mapState.layer], s = L_.stops, flo = s[0][0], fhi = s[s.length - 1][0];
+  const [lo, hi] = mapState.range || [flo, fhi];
+  const grad = s.map(([v, c]) => `rgb(${c.map(Math.round)}) ${((v - flo) / (fhi - flo) * 100).toFixed(1)}%`).join(',');
+  const f = v => (hi - lo) < 10 ? v.toFixed(1) : Math.round(v);
+  const plus = !mapState.auto && (mapState.layer === 'precipitation' || mapState.layer === 'wind') ? '+' : '';
+  $('#mapLegend').innerHTML = `<div class="lg" style="background:linear-gradient(90deg,${grad})"></div><div class="lgl"><span>${f(lo)}</span><span>${L_.unit}${mapState.auto ? ' · auto-scaled' : ''}</span><span>${f(hi)}${plus}</span></div>`;
 }
 function drawMarkers() {
   markerLayer.clearLayers();
   if (!mapState.values || !mapGrid || !mapFields) return;
   const g = mapGrid, F = mapFields, lay = mapState.layer, vb = map.getBounds();
-  const size = map.getZoom() <= 5 ? 32 : 40;
-  for (let r = 0; r < g.rows; r += 2) for (let c = 0; c < g.cols; c += 2) {
+  const size = map.getZoom() <= 5 ? 32 : 40, ms = map.getSize();
+  const step = Math.max(1, Math.ceil(46 / Math.min(ms.x / (g.cols - 1), ms.y / (g.rows - 1))));
+  for (let r = 0; r < g.rows; r += step) for (let c = 0; c < g.cols; c += step) {
     const i = r * g.cols + c, lat = g.south + (g.north - g.south) * r / (g.rows - 1), lon = g.west + (g.east - g.west) * c / (g.cols - 1);
     if (!vb.contains([lat, lon])) continue;
     const t = F.T[i], pr = F.P[i], ws = F.W[i], cl = F.C[i];
@@ -720,16 +758,90 @@ $('#mapLayers').addEventListener('click', e => {
   if (map) { drawField(); drawLegend(); drawMarkers(); }
   updateVentusky();
 });
-$('#mapHour').addEventListener('input', e => { mapState.hour = +e.target.value; drawMap(); });
+/* ---- time bar (Ventusky-style) & date ---- */
+let tlDayCount = 0;
+function buildTimeline() {
+  const g = mapGrid, H = g.H, times = [];
+  for (let i = 0; i < H; i++) times.push(new Date(g.startMs + i * 3600e3));
+  let days = '', i0 = 0, di = 0;
+  for (let i = 1; i <= H; i++) {
+    if (i === H || times[i].toDateString() !== times[i0].toDateString()) {
+      const n = i - i0, d = times[i0];
+      const lab = n >= 10 ? d.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' }) : n >= 4 ? d.toLocaleDateString('en-GB', { weekday: 'short' }) : '';
+      days += `<div class="tl-day${di % 2 ? ' alt' : ''}" style="width:${n / H * 100}%"><span>${lab}</span></div>`;
+      i0 = i; di++;
+    }
+  }
+  $('#tlDays').innerHTML = days;
+  $('#tlTicks').innerHTML = times.map((d, i) => {
+    const hr = d.getHours(); if (hr % 3) return '';
+    return `<div class="tl-tick${hr % 6 === 0 ? ' maj' : ''}${hr % 12 === 0 ? ' h12' : ''}" style="left:${i / H * 100}%">${hr % 6 === 0 ? `<span>${pad2(hr)}</span>` : ''}</div>`;
+  }).join('');
+  const nowI = (Date.now() - g.startMs) / 3600e3, el = $('#tlNow');
+  if (nowI >= 0 && nowI < H) { el.style.left = ((nowI + 0.5) / H * 100) + '%'; el.hidden = false; } else el.hidden = true;
+}
+function updateTimeline() {
+  const g = mapGrid, H = g.H, pct = (mapState.hour + 0.5) / H * 100, tl = $('#timeline'), bub = $('#tlBubble');
+  $('#tlHandle').style.left = pct + '%';
+  bub.textContent = timeLabel();
+  bub.className = pct < 12 ? 'l' : pct > 88 ? 'r' : '';
+  tl.setAttribute('aria-valuemin', 0); tl.setAttribute('aria-valuemax', H - 1); tl.setAttribute('aria-valuenow', mapState.hour); tl.setAttribute('aria-valuetext', timeLabel());
+}
+function stopPlay() {
+  if (mapPlayTimer) { clearInterval(mapPlayTimer); mapPlayTimer = null; }
+  $('#mapPlay').textContent = '▶';
+}
+(function timelineEvents() {
+  const tl = $('#timeline'); let dragging = false, raf = 0;
+  const go = i => {
+    if (!mapGrid) return;
+    i = Math.max(0, Math.min(mapGrid.H - 1, i));
+    if (i === mapState.hour) return;
+    mapState.hour = i; updateTimeline();
+    if (!raf) raf = requestAnimationFrame(() => { raf = 0; drawMap(true); });
+  };
+  const fromX = x => { const r = tl.getBoundingClientRect(); go(Math.floor((x - r.left) / r.width * mapGrid.H)); };
+  tl.addEventListener('pointerdown', e => { if (!mapGrid) return; dragging = true; tl.setPointerCapture(e.pointerId); stopPlay(); fromX(e.clientX); tl.focus({ preventScroll: true }); });
+  tl.addEventListener('pointermove', e => { if (dragging) fromX(e.clientX); });
+  const end = () => { dragging = false; };
+  tl.addEventListener('pointerup', end); tl.addEventListener('pointercancel', end);
+  tl.addEventListener('keydown', e => {
+    if (!mapGrid) return;
+    const step = e.shiftKey ? 6 : 1, k = e.key;
+    if (k === 'ArrowRight' || k === 'ArrowUp') go(mapState.hour + step);
+    else if (k === 'ArrowLeft' || k === 'ArrowDown') go(mapState.hour - step);
+    else if (k === 'PageUp') go(mapState.hour + 24);
+    else if (k === 'PageDown') go(mapState.hour - 24);
+    else if (k === 'Home') go(0);
+    else if (k === 'End') go(mapGrid.H - 1);
+    else return;
+    e.preventDefault();
+  });
+})();
+function setMapDate(iso) {
+  const inp = $('#mapDate'); if (!iso) return;
+  if (inp.min && iso < inp.min) iso = inp.min;
+  if (inp.max && iso > inp.max) iso = inp.max;
+  mapState.date = iso; inp.value = iso; stopPlay();
+  $('#mapToday').disabled = iso === isoLocal(new Date());
+  loadGrid();
+}
+const shiftDate = n => { const [y, m, d] = mapState.date.split('-').map(Number); return isoLocal(new Date(y, m - 1, d + n)); };
+$('#mapDate').addEventListener('change', e => setMapDate(e.target.value));
+$('#mapPrevDay').addEventListener('click', () => setMapDate(shiftDate(-1)));
+$('#mapNextDay').addEventListener('click', () => setMapDate(shiftDate(1)));
+$('#mapToday').addEventListener('click', () => { mapState.hod = new Date().getHours(); setMapDate(isoLocal(new Date())); });
+$('#mapToday').disabled = true;
 $('#mapPlay').addEventListener('click', () => {
-  const btn = $('#mapPlay');
-  if (mapPlayTimer) { clearInterval(mapPlayTimer); mapPlayTimer = null; btn.textContent = '▶'; return; }
-  btn.textContent = '❚❚';
+  if (mapPlayTimer) { stopPlay(); return; }
+  if (!mapGrid) return;
+  $('#mapPlay').textContent = '❚❚';
   mapPlayTimer = setInterval(() => {
-    const max = +$('#mapHour').max;
-    mapState.hour = mapState.hour >= max ? 0 : mapState.hour + 1; drawMap();
+    if (!mapGrid) return;
+    mapState.hour = mapState.hour >= mapGrid.H - 1 ? 0 : mapState.hour + 1; drawMap(true);
   }, 600);
 });
+$('#mapAuto').addEventListener('change', e => { mapState.auto = e.target.checked; if (map) { drawField(); drawLegend(); } });
 $('#mapAnim').addEventListener('change', e => { mapState.anim = e.target.checked; if (mapState.anim) { resetParticles(); } else stopParticles(true); });
 $('#mapVals').addEventListener('change', e => { mapState.values = e.target.checked; drawMarkers(); });
 $('#mapBase').addEventListener('change', e => { if (map) setBase(e.target.value, false); });
