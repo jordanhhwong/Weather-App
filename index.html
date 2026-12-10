@@ -10,6 +10,7 @@
 <link rel="apple-touch-icon" href="icon-192.png">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -58,8 +59,32 @@
   </section>
 
   <section class="wrap panel">
+    <h2>Sun &amp; daylight</h2>
+    <div id="sunPanel" class="sunpanel"></div>
+  </section>
+
+  <section class="wrap panel">
     <h2>Temperature &amp; rain, selected day</h2>
     <div id="dayChart" class="chart"></div>
+  </section>
+
+  <section class="wrap panel">
+    <div class="panel-head">
+      <h2>Weather map <span class="muted" id="mapModel"></span></h2>
+      <a id="ventuskyLink" href="#" target="_blank" rel="noopener">Open in Ventusky ↗</a>
+    </div>
+    <div class="tabs2" id="mapLayers">
+      <button data-l="temperature_2m" class="on">Temperature</button>
+      <button data-l="precipitation">Rain</button>
+      <button data-l="wind">Wind</button>
+      <button data-l="cloud_cover">Cloud</button>
+    </div>
+    <div class="mapwrap"><div id="map" aria-label="Weather map"></div><div id="mapMsg" class="mapmsg" hidden></div></div>
+    <div class="slider">
+      <button id="mapPlay" type="button" aria-label="Play">▶</button>
+      <input id="mapHour" type="range" min="0" max="71" value="0" aria-label="Forecast hour">
+      <span id="mapTime"></span>
+    </div>
   </section>
 
   <section class="wrap panel">
@@ -78,6 +103,7 @@
     For personal use. Not an official forecast.
   </footer>
 </main>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

@@ -147,6 +147,7 @@ async function refresh() {
     if (state.day >= data.daily.time.length) state.day = 0;
     render();
     loadCompare();
+    loadGrid();
   } catch (e) {
     if (my !== inflight) return;
     const c = LS.get('wx.cache', null);
@@ -266,6 +267,7 @@ function renderDay() {
   const dt = dateOf(dd.time[state.day]);
   $('#dayTitle').textContent = dt.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' });
   $('#sun').textContent = `Sunrise ${hhmm(dd.sunrise[state.day])} · Sunset ${hhmm(dd.sunset[state.day])}`;
+  renderSun();
   const idx = dayIndexes();
   if (!idx.length) { $('#grid').innerHTML = ''; $('#dayChart').innerHTML = ''; return; }
   const night = i => h.is_day[i] === 0 ? 'night' : '';
@@ -396,9 +398,159 @@ function renderCompare() {
   svg.addEventListener('pointerleave', () => { tip.hidden = true; cur.setAttribute('visibility', 'hidden'); });
 }
 
+/* ---------- sun & daylight ---------- */
+const mins = s => +s.slice(11, 13) * 60 + +s.slice(14, 16);
+const hm = m => `${Math.floor(m / 60)}h ${String(Math.round(m % 60)).padStart(2, '0')}m`;
+function renderSun() {
+  const dd = state.data.daily, i = state.day;
+  if (!dd.sunrise || !dd.sunrise[i]) { $('#sunPanel').innerHTML = ''; return; }
+  const rise = mins(dd.sunrise[i]), set = mins(dd.sunset[i]), len = set - rise;
+  const j = i > 0 ? i - 1 : 1;
+  const other = dd.sunrise[j] ? mins(dd.sunset[j]) - mins(dd.sunrise[j]) : null;
+  let diff = '';
+  if (other != null) {
+    const d = i > 0 ? len - other : other - len, s = Math.round(Math.abs(d) * 60);
+    diff = (d >= 0 ? '+' : '−') + Math.floor(s / 60) + 'm ' + String(s % 60).padStart(2, '0') + 's';
+  }
+  // sun position (only meaningful for today)
+  const c = state.data.current.time;
+  const now = i === 0 ? mins(c) : null;
+  const W = 520, H = 190, x0 = 40, x1 = W - 40, base = 150, ry = 110, cx = W / 2, rx = (x1 - x0) / 2;
+  const pt = f => [cx - rx * Math.cos(Math.PI * f), base - ry * Math.sin(Math.PI * f)];
+  const f = now == null ? null : Math.min(1, Math.max(0, (now - rise) / len));
+  const up = now != null && now >= rise && now <= set;
+  const arc = (a, b) => { const [ax, ay] = pt(a), [bx, by] = pt(b); return `M${ax.toFixed(1)} ${ay.toFixed(1)} A${rx} ${ry} 0 0 1 ${bx.toFixed(1)} ${by.toFixed(1)}`; };
+  let g = `<path class="sunarc" d="${arc(0, 1)}"/>`;
+  if (up) g += `<path class="sunarc-done" d="${arc(0, Math.max(f, .001))}"/>`;
+  g += `<line class="horizon" x1="12" x2="${W - 12}" y1="${base}" y2="${base}"/>`;
+  if (up) { const [sx, sy] = pt(f); g += `<g transform="translate(${sx - 24} ${sy - 24}) scale(1)">${SUN}</g>`; }
+  g += `<text class="sunlbl" x="${x0}" y="${base + 22}" text-anchor="middle">${hhmm(dd.sunrise[i])}</text>` +
+    `<text class="sunlbl" x="${x1}" y="${base + 22}" text-anchor="middle">${hhmm(dd.sunset[i])}</text>` +
+    `<text class="axis" x="${x0}" y="${base + 38}" text-anchor="middle" fill="#5b6578" font-size="12">Sunrise</text>` +
+    `<text class="axis" x="${x1}" y="${base + 38}" text-anchor="middle" fill="#5b6578" font-size="12">Sunset</text>`;
+  let status = '';
+  if (now != null) status = up ? `Sun sets in ${hm(set - now)}` : (now < rise ? `Sun rises in ${hm(rise - now)}` : `Sun set ${hm(now - set)} ago`);
+  $('#sunPanel').innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Sun path">${g}</svg>
+    <div class="sunstats">
+      <div><span>Sunrise</span><b>${hhmm(dd.sunrise[i])}</b></div>
+      <div><span>Sunset</span><b>${hhmm(dd.sunset[i])}</b></div>
+      <div><span>Daylight</span><b>${hm(len)}</b></div>
+      <div><span>${i > 0 ? 'vs previous day' : 'vs tomorrow'}</span><b>${diff || '–'}</b></div>
+      ${status ? `<div style="grid-column:1/-1"><span>Now</span><b>${status}</b></div>` : ''}
+    </div>`;
+}
+
+/* ---------- weather map (Leaflet + Open-Meteo grid for the selected model) ---------- */
+let map = null, mapLayer = null, mapGrid = null, mapTimer, mapPlayTimer;
+const mapState = { layer: 'temperature_2m', hour: 0 };
+
+function tempColor(t) {
+  const stops = [[-15, [120, 80, 200]], [-5, [60, 120, 230]], [0, [80, 190, 230]], [8, [120, 200, 120]], [15, [250, 220, 90]], [25, [245, 150, 60]], [35, [220, 60, 50]]];
+  if (t <= stops[0][0]) return `rgb(${stops[0][1]})`;
+  for (let k = 1; k < stops.length; k++) {
+    if (t <= stops[k][0]) {
+      const [a, ca] = stops[k - 1], [b, cb] = stops[k], u = (t - a) / (b - a);
+      return `rgb(${ca.map((v, n) => Math.round(v + (cb[n] - v) * u))})`;
+    }
+  }
+  return `rgb(${stops[stops.length - 1][1]})`;
+}
+function mapMsg(t) { const m = $('#mapMsg'); m.hidden = !t; m.textContent = t || ''; }
+
+function initMap() {
+  if (typeof L === 'undefined') { $('#map').innerHTML = '<p class="muted" style="padding:16px">Map needs an internet connection.</p>'; return; }
+  map = L.map('map', { zoomControl: false, minZoom: 3, maxZoom: 9, worldCopyJump: true }).setView([state.loc.lat, state.loc.lon], 7);
+  L.tileLayer('https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png', {
+    attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> © <a href="https://carto.com/attributions">CARTO</a>', subdomains: 'abcd'
+  }).addTo(map);
+  L.control.zoom({ position: 'topright' }).addTo(map);
+  mapLayer = L.layerGroup().addTo(map);
+  map.on('moveend', () => { clearTimeout(mapTimer); mapTimer = setTimeout(loadGrid, 700); updateVentusky(); });
+  updateVentusky();
+}
+function updateVentusky() {
+  const c = map ? map.getCenter() : { lat: state.loc.lat, lng: state.loc.lon }, z = map ? map.getZoom() : 7;
+  const layer = { temperature_2m: 'temperature-2m', precipitation: 'rain-3h', wind: 'wind-10m', cloud_cover: 'clouds-total' }[mapState.layer];
+  $('#ventuskyLink').href = `https://www.ventusky.com/?p=${c.lat.toFixed(2)};${c.lng.toFixed(2)};${z}&l=${layer}`;
+}
+
+async function loadGrid() {
+  if (!map) return;
+  const b = map.getBounds().pad(-0.06), cols = 7, rows = 5, lats = [], lons = [];
+  const wrapLon = v => ((v + 540) % 360) - 180;
+  for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) {
+    lats.push(+(b.getSouth() + (b.getNorth() - b.getSouth()) * r / (rows - 1)).toFixed(3));
+    lons.push(+wrapLon(b.getWest() + (b.getEast() - b.getWest()) * c / (cols - 1)).toFixed(3));
+  }
+  const clampLat = v => Math.max(-89, Math.min(89, v));
+  const url = `https://api.open-meteo.com/v1/forecast?latitude=${lats.map(clampLat).join(',')}&longitude=${lons.join(',')}` +
+    `&timezone=GMT&wind_speed_unit=mph&models=${state.model}&forecast_days=3` +
+    `&hourly=temperature_2m,precipitation,wind_speed_10m,wind_direction_10m,cloud_cover`;
+  const key = state.model + '|' + url.length;
+  mapMsg('Loading map data…');
+  try {
+    const j = await getJSON(url);
+    const arr = Array.isArray(j) ? j : [j];
+    const nowKey = new Date().toISOString().slice(0, 13) + ':00';
+    let start = arr[0].hourly.time.indexOf(nowKey); if (start < 0) start = 0;
+    mapGrid = { arr, lats: lats.map(clampLat), lons, start, key };
+    const maxH = Math.min(71, arr[0].hourly.time.length - start - 1);
+    $('#mapHour').max = maxH; if (mapState.hour > maxH) mapState.hour = maxH;
+    $('#mapModel').textContent = '· ' + modelInfo(state.model).name;
+    mapMsg('');
+    drawMap();
+  } catch (e) {
+    mapMsg('Map data unavailable');
+  }
+}
+
+function drawMap() {
+  if (!map || !mapGrid) return;
+  const { arr, lats, lons, start } = mapGrid, k = start + mapState.hour, lay = mapState.layer;
+  mapLayer.clearLayers();
+  const z = map.getZoom(), size = z <= 5 ? 34 : 42;
+  arr.forEach((p, n) => {
+    const h = p.hourly; if (!h) return;
+    const t = h.temperature_2m[k], pr = h.precipitation[k], ws = h.wind_speed_10m[k], wd = h.wind_direction_10m[k], cl = h.cloud_cover[k];
+    let html = '', cls = 'mk', style = '', sz = size, tip = '';
+    if (lay === 'temperature_2m') { if (t == null) return; html = Math.round(t) + '°'; style = `background:${tempColor(t)}`; tip = `${t.toFixed(1)}°C`; }
+    else if (lay === 'precipitation') {
+      if (pr == null) return; const r = Math.min(1, pr / 4);
+      html = pr >= 0.1 ? pr.toFixed(1) : ''; sz = pr < 0.1 ? 10 : 26 + r * 22;
+      style = pr < 0.1 ? 'background:rgba(150,160,180,.35)' : `background:rgba(${Math.round(70 - r * 40)},${Math.round(140 - r * 70)},${Math.round(235 - r * 20)},${.55 + r * .4});color:#fff`; tip = `${pr.toFixed(1)} mm/h`;
+    } else if (lay === 'wind') {
+      if (ws == null) return; cls = 'mk mk-w';
+      html = `<svg viewBox="0 0 16 16" style="transform:rotate(${(wd + 180) % 360}deg)"><path d="M8 1l5 13-5-3-5 3z"/></svg><span>${Math.round(ws)}</span>`; sz = 40; tip = `${Math.round(ws)} mph ${compass(wd)}`;
+    } else { if (cl == null) return; html = Math.round(cl) + '%'; const g = Math.round(235 - cl * 1.3); style = `background:rgb(${g},${g + 4},${g + 12});color:${cl > 60 ? '#fff' : '#111'}`; tip = `${Math.round(cl)}% cloud`; }
+    const icon = L.divIcon({ className: '', html: `<div class="${cls}" style="width:${sz}px;height:${sz}px;${style}">${html}</div>`, iconSize: [sz, sz], iconAnchor: [sz / 2, sz / 2] });
+    L.marker([lats[n], lons[n]], { icon, keyboard: false }).bindTooltip(tip).addTo(mapLayer);
+  });
+  const when = new Date(arr[0].hourly.time[k] + ':00Z');
+  $('#mapTime').textContent = when.toLocaleString('en-GB', { weekday: 'short', hour: '2-digit', minute: '2-digit' });
+  $('#mapHour').value = mapState.hour;
+}
+
+$('#mapLayers').addEventListener('click', e => {
+  const b = e.target.closest('[data-l]'); if (!b) return;
+  mapState.layer = b.dataset.l;
+  document.querySelectorAll('#mapLayers button').forEach(x => x.classList.toggle('on', x === b));
+  drawMap(); updateVentusky();
+});
+$('#mapHour').addEventListener('input', e => { mapState.hour = +e.target.value; drawMap(); });
+$('#mapPlay').addEventListener('click', () => {
+  const btn = $('#mapPlay');
+  if (mapPlayTimer) { clearInterval(mapPlayTimer); mapPlayTimer = null; btn.textContent = '▶'; return; }
+  btn.textContent = '❚❚';
+  mapPlayTimer = setInterval(() => {
+    const max = +$('#mapHour').max;
+    mapState.hour = mapState.hour >= max ? 0 : mapState.hour + 1; drawMap();
+  }, 450);
+});
+
 /* ---------- places ---------- */
 function setLocation(loc) {
   state.loc = loc; state.day = 0; state.data = null; state.cmp = null;
+  if (map) map.setView([loc.lat, loc.lon], map.getZoom());
   LS.set('wx.loc', loc);
   $('#place').textContent = loc.name;
   $('#now').innerHTML = '';
@@ -493,5 +645,6 @@ if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
     state.data = c.data; state.fetchedAt = c.ts; state.offline = false;
     try { render(); } catch { state.data = null; }
   }
+  initMap();
   refresh();
 })();
