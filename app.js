@@ -72,7 +72,7 @@ const SUN = '<g stroke="#f5a623" stroke-width="2.6" stroke-linecap="round"><circ
 const MOON = '<path d="M32 6a18 18 0 1 0 10 30A14 14 0 0 1 32 6z" fill="#cfd8ea" stroke="#9aa7c4" stroke-width="1.5"/>';
 const cloudShape = fill => `<path d="M14 36h21a8.5 8.5 0 0 0 1.2-16.9A11.5 11.5 0 0 0 14.3 22 7 7 0 0 0 14 36z" fill="${fill}" stroke="#8c97ad" stroke-width="1.6" stroke-linejoin="round"/>`;
 
-function icon(code, day) {
+function iconColour(code, day) {
   const k = kind(code);
   let g = '';
   const celestial = day ? SUN : MOON;
@@ -92,6 +92,83 @@ function icon(code, day) {
   }
   return `<svg viewBox="0 0 48 48" role="img" aria-label="${esc(describe(code, day))}">${g}</svg>`;
 }
+
+/* ---------- icon packs (chosen in Customise → Weather icons) ---------- */
+let iconId = 0;
+const ICON_LABEL = (code, day) => esc(describe(code, day));
+const CLOUD_D = 'M14 36h21a8.5 8.5 0 0 0 1.2-16.9A11.5 11.5 0 0 0 14.3 22 7 7 0 0 0 14 36z';
+
+// Line / Solid: single colour (inherits the text colour of wherever the icon sits)
+function iconMono(code, day, solid) {
+  const k = kind(code), f = solid ? 'currentColor' : 'none';
+  const S = 'stroke="currentColor" stroke-linejoin="round" stroke-linecap="round"';
+  const rays = [0, 45, 90, 135, 180, 225, 270, 315].map(a => `<line x1="24" y1="12" x2="24" y2="8" transform="rotate(${a} 24 24)"/>`).join('');
+  const sun = `<g ${S} stroke-width="2.6" fill="${f}"><circle cx="24" cy="24" r="8"/>${rays}</g>`;
+  const moon = `<path d="M32 6a18 18 0 1 0 10 30A14 14 0 0 1 32 6z" ${S} stroke-width="2.4" fill="${f}"/>`;
+  const cloud = tr => `<path d="${CLOUD_D}" ${S} stroke-width="2.4" fill="${f}"${tr ? ` transform="${tr}"` : ''}/>`;
+  const celestial = day ? sun : moon;
+  let g = '';
+  if (k.base === 'clear') g = celestial;
+  else if (k.base === 'partly') {
+    const id = 'ic' + (++iconId), tr = 'translate(5 5) scale(.82)';
+    g = `<mask id="${id}"><rect width="48" height="48" fill="#fff"/><path d="${CLOUD_D}" transform="${tr}" fill="#000" stroke="#000" stroke-width="6"/></mask>` +
+      `<g mask="url(#${id})"><g transform="translate(-7 -9) scale(.78)">${celestial}</g></g>${cloud(tr)}`;
+  } else g = cloud();
+  const y = k.base === 'partly' ? 2 : 0;
+  if (k.p === 'rain' || k.p === 'drizzle') g += `<g ${S} stroke-width="${k.p === 'rain' ? 2.6 : 1.8}" transform="translate(0 ${y})"><path d="M17 39l-2.5 6M25 39l-2.5 6M33 39l-2.5 6"/></g>`;
+  else if (k.p === 'snow') g += '<g fill="currentColor"><circle cx="17" cy="41" r="2"/><circle cx="25" cy="44" r="2"/><circle cx="33" cy="41" r="2"/></g>';
+  else if (k.p === 'thunder') g += `<path d="M26 30l-6 10h5l-2 8 9-12h-5l3-6z" transform="translate(5 9) scale(.8)" ${S} stroke-width="2.2" fill="${f}"/>`;
+  else if (k.p === 'fog') g += `<g ${S} stroke-width="2.4"><path d="M10 41h28M14 45h22"/></g>`;
+  return `<svg viewBox="0 0 48 48" role="img" aria-label="${ICON_LABEL(code, day)}">${g}</svg>`;
+}
+
+// Emoji: whatever your device draws
+function iconEmoji(code, day) {
+  const k = kind(code);
+  let e;
+  if (k.p === 'thunder') e = '⛈️';
+  else if (k.p === 'snow') e = '🌨️';
+  else if (k.p === 'fog') e = '🌫️';
+  else if (k.p === 'rain' || k.p === 'drizzle') e = k.base === 'partly' && day ? '🌦️' : '🌧️';
+  else if (k.base === 'clear') e = day ? '☀️' : '🌙';
+  else if (k.base === 'partly') e = day ? '⛅' : '☁️';
+  else e = '☁️';
+  return `<svg viewBox="0 0 48 48" role="img" aria-label="${ICON_LABEL(code, day)}"><text x="24" y="38" font-size="36" text-anchor="middle">${e}</text></svg>`;
+}
+
+// Custom: your own files in the icons/ folder (icons/rain.svg, icons/clear-day.svg ...). Missing files fall back to Colour.
+const MISSING_ICONS = new Set();
+function iconName(code, day) {
+  const k = kind(code);
+  if (k.p === 'thunder') return 'thunder';
+  if (k.p === 'snow') return 'snow';
+  if (k.p === 'fog') return 'fog';
+  if (k.p === 'rain' || k.p === 'drizzle') return k.base === 'partly' ? (day ? 'showers-day' : 'showers-night') : (k.p === 'drizzle' ? 'drizzle' : 'rain');
+  if (k.base === 'clear') return day ? 'clear-day' : 'clear-night';
+  if (k.base === 'partly') return day ? 'partly-day' : 'partly-night';
+  return 'cloud';
+}
+function iconCustom(code, day) {
+  const n = iconName(code, day);
+  if (MISSING_ICONS.has(n)) return iconColour(code, day);
+  return `<img src="icons/${n}.svg" alt="${ICON_LABEL(code, day)}" data-c="${code}" data-d="${day ? 1 : 0}" data-n="${n}" onerror="wxIconFallback(this)">`;
+}
+window.wxIconFallback = img => {
+  MISSING_ICONS.add(img.dataset.n);
+  img.outerHTML = iconColour(+img.dataset.c, img.dataset.d === '1');
+};
+
+const ICON_PACKS = {
+  colour: iconColour,
+  line: (c, d) => iconMono(c, d, false),
+  solid: (c, d) => iconMono(c, d, true),
+  emoji: iconEmoji,
+  custom: iconCustom
+};
+function icon(code, day) {
+  return (ICON_PACKS[document.documentElement.dataset.iconpack] || iconColour)(code, day);
+}
+window.addEventListener('wx-iconpack', () => { MISSING_ICONS.clear(); if (state.data) render(); });
 
 /* ---------- formatting ---------- */
 const rnd = v => v == null ? '–' : Math.round(v);

@@ -5,7 +5,11 @@
   var DEFAULT = {
     bg: '#eef1f7', card: '#ffffff', header: '#1d1d4e', night: '#f3f4fa',
     ink: '#1b1f2a', muted: '#5b6578', onHeader: '#ffffff',
-    accent: '#2d6cdf', line: '#dde2ec', font: 'system', size: 100
+    accent: '#2d6cdf', line: '#dde2ec', font: 'system', size: 100, pack: 'colour'
+  };
+  var PACKS = {
+    colour: 'Colour (default)', line: 'Line (follows text colour)', solid: 'Solid (follows text colour)',
+    emoji: 'Emoji', custom: 'Custom (icons folder)'
   };
   var PRESETS = {
     'Default': DEFAULT,
@@ -41,6 +45,7 @@
   }
   function valid(k, v) {
     if (k === 'font') return v in FONTS;
+    if (k === 'pack') return v in PACKS;
     if (k === 'size') return typeof v === 'number' && v >= 80 && v <= 140;
     return typeof v === 'string' && HEX.test(v);
   }
@@ -72,6 +77,7 @@
     st.setProperty('--oh-10', rgba(t.onHeader, 0.1)); st.setProperty('--oh-35', rgba(t.onHeader, 0.35));
     st.setProperty('--rain', rgba(t.accent, 0.28));
     st.setProperty('--font', FONTS[t.font][1]); st.setProperty('--fs', String(t.size / 100));
+    if (root.dataset.iconpack !== t.pack) { root.dataset.iconpack = t.pack; window.dispatchEvent(new Event('wx-iconpack')); }
     st.colorScheme = lum(t.card) < 0.3 ? 'dark' : 'light';
     var m = document.querySelector('meta[name="theme-color"]'); if (m) m.setAttribute('content', t.header);
   }
@@ -95,8 +101,9 @@
         return '<div class="crow"><label for="tc-' + f[0] + '">' + f[1] + '</label><code id="tv-' + f[0] + '"></code><input type="color" id="tc-' + f[0] + '" data-k="' + f[0] + '"></div>';
       }).join('');
     });
-    h += '<h3>Text style</h3><div class="crow"><label for="tfont">Font</label><select id="tfont">' +
+    h += '<h3>Text &amp; icons</h3><div class="crow"><label for="tfont">Font</label><select id="tfont">' +
       Object.keys(FONTS).map(function (k) { return '<option value="' + k + '">' + FONTS[k][0] + '</option>'; }).join('') + '</select></div>' +
+      '<div class="crow"><label for="tpack">Weather icons</label><select id="tpack">' + Object.keys(PACKS).map(function (k) { return '<option value="' + k + '">' + PACKS[k] + '</option>'; }).join('') + '</select></div>' +
       '<div class="crow"><label for="tsize">Text size <code id="tsizev"></code></label><input type="range" id="tsize" min="85" max="130" step="5"></div>' +
       '<p class="hint">Changes apply instantly and are remembered on this device. They don’t carry over to other devices — use Export / Import to copy them.</p></div>' +
       '<div class="drawer-foot"><button type="button" id="themeReset">Reset</button><button type="button" id="themeExport">Export</button><button type="button" id="themeImport">Import</button><span class="sp"></span><button type="button" class="primary" id="themeDone">Done</button></div>';
@@ -106,9 +113,9 @@
     function $(id) { return document.getElementById(id); }
     function sync() {
       COLOURS.forEach(function (g) { g[1].forEach(function (f) { $('tc-' + f[0]).value = theme[f[0]]; $('tv-' + f[0]).textContent = theme[f[0]]; }); });
-      $('tfont').value = theme.font; $('tsize').value = theme.size; $('tsizev').textContent = theme.size + '%';
+      $('tfont').value = theme.font; $('tpack').value = theme.pack; $('tsize').value = theme.size; $('tsizev').textContent = theme.size + '%';
       Array.prototype.forEach.call(panel.querySelectorAll('[data-p]'), function (b) {
-        var p = clone(PRESETS[b.dataset.p]); p.font = theme.font; p.size = theme.size;
+        var p = clone(PRESETS[b.dataset.p]); p.font = theme.font; p.size = theme.size; p.pack = theme.pack;
         b.classList.toggle('on', same(theme, Object.assign(clone(DEFAULT), p)));
       });
     }
@@ -126,11 +133,12 @@
       var k = e.target.dataset && e.target.dataset.k;
       if (k) change(k, e.target.value);
       else if (e.target.id === 'tfont') change('font', e.target.value);
+      else if (e.target.id === 'tpack') change('pack', e.target.value);
       else if (e.target.id === 'tsize') change('size', +e.target.value);
     });
     $('themePresets').addEventListener('click', function (e) {
       var b = e.target.closest('[data-p]'); if (!b) return;
-      var p = Object.assign(clone(DEFAULT), PRESETS[b.dataset.p]); p.font = theme.font; p.size = theme.size;
+      var p = Object.assign(clone(DEFAULT), PRESETS[b.dataset.p]); p.font = theme.font; p.size = theme.size; p.pack = theme.pack;
       theme = p; apply(theme); save(theme); sync();
     });
     $('themeReset').addEventListener('click', function () { theme = clone(DEFAULT); apply(theme); save(theme); sync(); });

@@ -17,6 +17,7 @@ A single-page, installable weather app for personal use. It has a Met Office-sty
   - **Values:** optional number markers (every forecast point that fits on screen).
   - **Basemaps:** four keyless options (OpenStreetMap, CARTO Light, Esri Satellite, OpenTopoMap); if one is blocked it switches to the next automatically. "Open in Ventusky" jumps to the same area there.
 - **Customise:** the ◐ Customise button opens a panel to change the page, panel, header and night-shading backgrounds; main, secondary and header text colours; accent and border colours; font (six system fonts) and text size (85–130%). Six presets (Default, Dark, High contrast, Sepia, Slate, Forest). Changes apply instantly and are remembered in this browser; Export / Import copies them to another device.
+- **Icon packs:** Customise → Weather icons switches between Colour (default), Line and Solid (single-colour, follow your text colour and theme), Emoji (your device's own), and Custom (your own SVGs, see below).
 - **Places:** search by name, use your current location, and save favourites (stored on the device).
 - **Auto-updating:** refreshes every 15 minutes, and again when you return to the app after about 10 minutes or come back online.
 - **Offline:** the app shell is cached, and the last good forecast is shown if the network is down.
@@ -28,6 +29,7 @@ A single-page, installable weather app for personal use. It has a Met Office-sty
 | `index.html` | Page structure |
 | `style.css` | Styling (responsive, phone to desktop) |
 | `app.js` | Data fetching, rendering, charts, map, search, auto-refresh |
+| `icons/` | Optional custom weather icons (drop SVG files here; see `icons/README.txt`) |
 | `theme.js` | Appearance settings panel; applies and saves colours, font and text size |
 | `sw.js` | Service worker (offline app shell) |
 | `manifest.webmanifest` | Install metadata |
@@ -65,9 +67,17 @@ All in `app.js`:
 - **Units:** temperatures are °C and wind is mph (`wind_speed_unit=mph` in `base()`). Change that parameter to `kmh`, `ms` or `kn`, and update the labels in `renderDay` and `renderHero`.
 - **Default colours:** `DEFAULT` and `PRESETS` in `theme.js` (and the matching variables at the top of `style.css`)
 
+## Custom icon packs
+
+Put SVG files in the `icons/` folder using these names, then choose Customise → Weather icons → Custom:
+
+`clear-day`, `clear-night`, `partly-day`, `partly-night`, `cloud`, `fog`, `drizzle`, `rain`, `showers-day`, `showers-night`, `snow`, `thunder` (each as `.svg`).
+
+You can supply just a few; any missing file falls back to the Colour icon. Custom icons keep their own colours (they don't follow the theme). To add another built-in pack in code, add a function to `ICON_PACKS` in `app.js` and an entry to `PACKS` in `theme.js`.
+
 ## Updating after changes
 
-The service worker caches the app shell. After editing any file, bump `CACHE` in `sw.js` (e.g. `wx-shell-v7`) so installed copies pick up the change.
+The service worker caches the app shell. After editing any file, bump `CACHE` in `sw.js` (e.g. `wx-shell-v8`) so installed copies pick up the change.
 
 ## Notes
 
