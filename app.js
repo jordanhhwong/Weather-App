@@ -9,16 +9,6 @@ const LS = {
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
 /* ---------- config ---------- */
-const MODELS = [
-  { id: 'best_match', name: 'Best match', color: '#444', note: 'Open-Meteo picks the best available model for this location.' },
-  { id: 'ukmo_seamless', name: 'UK Met Office', color: '#1d6fd1', note: 'UKV 2 km over the UK, blended with the Met Office global model further out.' },
-  { id: 'ecmwf_ifs025', name: 'ECMWF IFS', color: '#e4572e', note: 'European Centre global model, 0.25° — widely regarded as the most skilful medium-range model.' },
-  { id: 'icon_seamless', name: 'DWD ICON', color: '#2a9d8f', note: 'German weather service: ICON-D2 / ICON-EU / ICON global blended.' },
-  { id: 'gfs_seamless', name: 'NOAA GFS', color: '#9b5de5', note: 'US Global Forecast System, with HRRR for short range where available.' },
-  { id: 'meteofrance_seamless', name: 'Météo-France', color: '#f2a900', note: 'AROME / ARPEGE blend.' },
-  { id: 'gem_seamless', name: 'Canada GEM', color: '#d81e5b', note: 'Environment Canada global model.' }
-];
-const COMPARE = MODELS.filter(m => m.id !== 'best_match');
 const DEFAULT_LOC = { name: 'Manchester', admin: 'England, United Kingdom', lat: 53.4809, lon: -2.2374 };
 const REFRESH_MS = 15 * 60 * 1000;
 const STALE_MS = 10 * 60 * 1000;
@@ -211,25 +201,39 @@ const base = () => `latitude=${state.loc.lat}&longitude=${state.loc.lon}&timezon
 const cacheKey = () => `${state.loc.lat},${state.loc.lon},${state.model}`;
 let inflight = 0;
 
+const hasData = d => !!(d && d.hourly && d.hourly.temperature_2m && d.hourly.temperature_2m.some(v => v != null));
 async function refresh() {
   const my = ++inflight;
   setStatus('Updating…');
+  const get = id => getJSON(`https://api.open-meteo.com/v1/forecast?${base()}&models=${id}&forecast_days=8` +
+    `&hourly=${HOURLY.join(',')}&daily=${DAILY.join(',')}&current=${CURRENT.join(',')}`);
   try {
-    const url = `https://api.open-meteo.com/v1/forecast?${base()}&models=${state.model}&forecast_days=8` +
-      `&hourly=${HOURLY.join(',')}&daily=${DAILY.join(',')}&current=${CURRENT.join(',')}`;
-    const data = await getJSON(url);
+    let data, warn = '';
+    try {
+      data = await withModel(state.model, get);
+      if (!hasData(data)) throw new NoData();
+    } catch (e) {
+      if (state.model === 'best_match' || !(e.noData || isModelErr(e))) throw e;
+      const m = modelById(state.model);
+      warn = e.noData
+        ? `${m.name} has no data for this location${m.regionName ? ' (it covers ' + m.regionName + ')' : ''} — showing Best match instead.`
+        : `${m.name} isn’t available right now — showing Best match instead.`;
+      data = await withModel('best_match', get);
+    }
     if (my !== inflight) return;
+    state.modelWarn = warn;
     state.data = data; state.fetchedAt = Date.now(); state.offline = false;
-    LS.set('wx.cache', { key: cacheKey(), ts: state.fetchedAt, data });
+    LS.set('wx.cache', { key: cacheKey(), ts: state.fetchedAt, data, warn });
     if (state.day >= data.daily.time.length) state.day = 0;
     render();
     loadCompare();
     loadGrid();
+    window.dispatchEvent(new Event('wx-data'));
   } catch (e) {
     if (my !== inflight) return;
     const c = LS.get('wx.cache', null);
     if (c && c.key === cacheKey()) {
-      state.data = c.data; state.fetchedAt = c.ts; state.offline = true;
+      state.data = c.data; state.fetchedAt = c.ts; state.offline = true; state.modelWarn = c.warn || '';
       render();
     } else {
       $('#now').innerHTML = `<div class="err">Couldn’t load the forecast (${esc(e.message)}). <button id="retry">Retry</button></div>`;
@@ -240,18 +244,15 @@ async function refresh() {
 }
 
 async function loadCompare() {
-  const key = cacheKey();
-  try {
-    const ids = COMPARE.map(m => m.id).join(',');
-    const url = `https://api.open-meteo.com/v1/forecast?${base()}&models=${ids}&forecast_days=4` +
-      `&hourly=temperature_2m,precipitation,wind_speed_10m`;
-    const data = await getJSON(url);
-    if (key !== cacheKey()) return;
-    state.cmp = data;
-    renderCompare();
-  } catch {
-    $('#cmpChart').innerHTML = '<p class="muted">Model comparison unavailable right now.</p>';
-  }
+  const key = cacheKey(), out = {};
+  const list = COMPARE.filter(m => inRegion(m, state.loc.lat, state.loc.lon));
+  await Promise.all(list.map(m =>
+    withModel(m.id, id => getJSON(`https://api.open-meteo.com/v1/forecast?${base()}&models=${id}&forecast_days=4&hourly=temperature_2m,precipitation,wind_speed_10m`))
+      .then(d => { if (hasData(d)) out[m.id] = d.hourly; }, () => { /* skip models that fail */ })));
+  if (key !== cacheKey()) return;
+  if (!Object.keys(out).length) { $('#cmpChart').innerHTML = '<p class="muted">Model comparison unavailable right now.</p>'; return; }
+  state.cmp = out;
+  renderCompare();
 }
 
 /* ---------- rendering ---------- */
@@ -311,9 +312,13 @@ function renderSaved() {
 }
 
 function renderModels() {
-  $('#models').innerHTML = MODELS.map(m =>
-    `<button role="tab" aria-selected="${m.id === state.model}" data-model="${m.id}" class="${m.id === state.model ? 'on' : ''}">${esc(m.name)}</button>`).join('');
-  $('#modelNote').textContent = modelInfo(state.model).note;
+  $('#models').innerHTML = MODELS.map(m => {
+    const off = !inRegion(m, state.loc.lat, state.loc.lon);
+    return `<button role="tab" aria-selected="${m.id === state.model}" data-model="${m.id}" class="${m.id === state.model ? 'on' : ''}${off ? ' off' : ''}"` +
+      `${off ? ` title="Covers ${esc(m.regionName)} only — this place is outside its area"` : ''}>${esc(m.name)}</button>`;
+  }).join('');
+  const m = modelInfo(state.model);
+  $('#modelNote').textContent = state.modelWarn || m.note;
 }
 
 function renderDays() {
@@ -425,11 +430,11 @@ function renderCompare() {
   const c = state.cmp;
   if (!c || !state.data) return;
   const v = state.cmpVar, meta = CMP[v];
-  const times = c.hourly.time;
+  const times = Object.values(c)[0].time;
   const start = Math.max(0, times.indexOf(state.data.current.time.slice(0, 13) + ':00'));
   const N = 72, end = Math.min(times.length, start + N);
   const xs = times.slice(start, end);
-  const series = COMPARE.map(m => ({ m, vals: (c.hourly[`${v}_${m.id}`] || []).slice(start, end) }))
+  const series = COMPARE.filter(m => c[m.id]).map(m => ({ m, vals: (c[m.id][v] || []).slice(start, end) }))
     .filter(s => s.vals.some(x => x != null));
   $('#cmpLegend').innerHTML = series.map(s =>
     `<button data-m="${s.m.id}" class="${state.hidden.has(s.m.id) ? 'off' : ''}"><i style="background:${s.m.color}"></i>${esc(s.m.name)}</button>`).join('');
@@ -538,18 +543,20 @@ let mapTimer, mapPlayTimer, tileErrs = 0, tileErrTimer, mapVisible = true;
 const gridCache = {}, gridPending = {};
 const pad2 = n => String(n).padStart(2, '0');
 const isoLocal = d => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
-const mapState = { layer: 'temperature_2m', hour: 0, hod: new Date().getHours(), date: isoLocal(new Date()), anim: !reduceMotion, values: false, auto: false, range: null };
+const mapState = { layer: 'temperature_2m', hour: 0, hod: new Date().getHours(), date: isoLocal(new Date()), anim: !reduceMotion, values: false, auto: false, range: null, waveModel: LS.get('wx.wave', 'best_match') };
 const P = { parts: [], raf: null, ctx: null, vel: null, vw: 0, vh: 0, W: 0, H: 0 };
 
 const TEMP_STOPS = [[-15, [120, 80, 200]], [-5, [60, 120, 230]], [0, [80, 190, 230]], [8, [120, 200, 120]], [15, [250, 220, 90]], [25, [245, 150, 60]], [35, [220, 60, 50]]];
 const WIND_STOPS = [[0, [98, 113, 184]], [5, [61, 160, 220]], [10, [60, 190, 170]], [15, [120, 200, 90]], [20, [220, 210, 70]], [30, [240, 140, 50]], [40, [230, 70, 60]], [60, [180, 40, 120]]];
 const RAIN_STOPS = [[0.1, [150, 205, 255]], [0.5, [70, 150, 255]], [1, [40, 100, 230]], [2, [90, 60, 200]], [4, [170, 50, 190]], [8, [230, 50, 120]]];
 const CLOUD_STOPS = [[0, [225, 232, 245]], [100, [88, 100, 128]]];
+const WAVE_STOPS = [[0, [205, 232, 250]], [1, [95, 180, 232]], [2, [50, 135, 205]], [3, [60, 185, 125]], [4, [240, 210, 70]], [6, [240, 120, 50]], [8, [200, 50, 70]]];
 const LAYERS = {
   temperature_2m: { key: 'T', stops: TEMP_STOPS, unit: '°C', alpha: () => 175 },
   precipitation: { key: 'P', stops: RAIN_STOPS, unit: 'mm/h', alpha: v => v < 0.05 ? 0 : 120 + Math.min(1, v / 3) * 100 },
   wind: { key: 'W', stops: WIND_STOPS, unit: 'mph', alpha: () => 170 },
-  cloud_cover: { key: 'C', stops: CLOUD_STOPS, unit: '%', alpha: v => Math.min(1, Math.max(0, (v - 8) / 70)) * 190 }
+  cloud_cover: { key: 'C', stops: CLOUD_STOPS, unit: '%', alpha: v => Math.min(1, Math.max(0, (v - 8) / 70)) * 190 },
+  waves: { key: 'H', stops: WAVE_STOPS, unit: 'm', alpha: v => v < 0.03 ? 0 : 175 }
 };
 function ramp(stops, v) {
   if (v <= stops[0][0]) return stops[0][1];
@@ -588,6 +595,9 @@ function initMap() {
   if (typeof L === 'undefined') { $('#map').innerHTML = '<p class="muted" style="padding:16px">Map needs an internet connection.</p>'; return; }
   $('#mapBase').innerHTML = BASEMAPS.map(b => `<option value="${b.id}">${esc(b.name)}</option>`).join('');
   $('#mapAnim').checked = mapState.anim;
+  $('#mapWave').innerHTML = WAVE_MODELS.map(m => `<option value="${m.id}">${esc(m.name)}</option>`).join('');
+  if (!WAVE_MODELS.some(m => m.id === mapState.waveModel)) mapState.waveModel = 'best_match';
+  $('#mapWave').value = mapState.waveModel;
   { const dt = new Date(), lo = new Date(dt.getFullYear(), dt.getMonth(), dt.getDate() - 7), hi = new Date(dt.getFullYear(), dt.getMonth(), dt.getDate() + 15);
     const inp = $('#mapDate'); inp.min = isoLocal(lo); inp.max = isoLocal(hi); inp.value = mapState.date; }
   map = L.map('map', { zoomControl: false, minZoom: 3, maxZoom: 13, worldCopyJump: true }).setView([state.loc.lat, state.loc.lon], 7);
@@ -611,7 +621,7 @@ function initMap() {
 }
 function updateVentusky() {
   const c = map ? map.getCenter() : { lat: state.loc.lat, lng: state.loc.lon }, z = map ? map.getZoom() : 7;
-  const layer = { temperature_2m: 'temperature-2m', precipitation: 'rain-3h', wind: 'wind-10m', cloud_cover: 'clouds-total' }[mapState.layer];
+  const layer = { temperature_2m: 'temperature-2m', precipitation: 'rain-3h', wind: 'wind-10m', cloud_cover: 'clouds-total', waves: 'waves' }[mapState.layer];
   $('#ventuskyLink').href = `https://www.ventusky.com/?p=${c.lat.toFixed(2)};${c.lng.toFixed(2)};${z}&l=${layer}`;
 }
 
@@ -635,13 +645,14 @@ async function loadGrid() {
     lats.push(+(south + (north - south) * r / (GRID_ROWS - 1)).toFixed(3));
     lons.push(+wrap(west + (east - west) * c / (GRID_COLS - 1)).toFixed(3));
   }
-  const url = `https://api.open-meteo.com/v1/forecast?latitude=${lats.join(',')}&longitude=${lons.join(',')}` +
-    `&timezone=GMT&wind_speed_unit=mph&models=${model}&start_date=${w.startDate}&end_date=${w.endDate}` +
+  const mkUrl = id => `https://api.open-meteo.com/v1/forecast?latitude=${lats.join(',')}&longitude=${lons.join(',')}` +
+    `&timezone=GMT&wind_speed_unit=mph&models=${id}&start_date=${w.startDate}&end_date=${w.endDate}` +
     `&hourly=temperature_2m,precipitation,wind_speed_10m,wind_direction_10m,cloud_cover`;
   mapMsg('Loading map data…');
   gridPending[key] = true;
   try {
-    const j = await getJSON(url), arr = Array.isArray(j) ? j : [j], times = arr[0].hourly.time;
+    const j = await withModel(model, id => getJSON(mkUrl(id))), arr = Array.isArray(j) ? j : [j], times = arr[0].hourly.time;
+    if (!arr.some(p => hasData(p))) throw new Error('this model has no data for the visible area');
     const wk = w.st.toISOString().slice(0, 13) + ':00';
     let start = times.indexOf(wk); if (start < 0) start = 0;
     const g = { south, north, west, east, rows: GRID_ROWS, cols: GRID_COLS, arr, start, H: Math.min(72, times.length - start), startMs: Date.parse(times[start] + ':00Z'), model, date };
@@ -663,8 +674,43 @@ function useGrid(g) {
   } else mapState.hour = Math.min(mapState.hour, g.H - 1);
   drawMap();
 }
+async function fetchWaves(g) {
+  const model = mapState.waveModel; g.wv = g.wv || {};
+  if (g.wv[model] || g.wvp === model) return;
+  g.wvp = model; mapMsg('Loading wave data…');
+  try {
+    const lats = [], lons = [], wrap = v => ((v + 540) % 360) - 180;
+    for (let r = 0; r < g.rows; r++) for (let c = 0; c < g.cols; c++) {
+      lats.push(+(g.south + (g.north - g.south) * r / (g.rows - 1)).toFixed(3));
+      lons.push(+wrap(g.west + (g.east - g.west) * c / (g.cols - 1)).toFixed(3));
+    }
+    const iso = ms => new Date(ms).toISOString().slice(0, 10);
+    const url = id => `https://marine-api.open-meteo.com/v1/marine?latitude=${lats.join(',')}&longitude=${lons.join(',')}` +
+      `${id === 'best_match' ? '' : '&models=' + id}&timezone=GMT&start_date=${iso(g.startMs)}&end_date=${iso(g.startMs + (g.H - 1) * 3600e3)}` +
+      `&hourly=wave_height,wave_period,wave_direction`;
+    const j = await withModel(model, id => getJSON(url(id)), WAVE_MODELS), arr = Array.isArray(j) ? j : [j];
+    if (!arr.some(p => p.hourly && p.hourly.wave_height && p.hourly.wave_height.some(v => v != null))) throw new Error(`${waveById(model).name} has no wave data in this view (sea only)`);
+    let start = arr[0].hourly.time.indexOf(new Date(g.startMs).toISOString().slice(0, 13) + ':00'); if (start < 0) start = 0;
+    g.wv[model] = { arr, start };
+    mapMsg('');
+  } catch (e) {
+    mapMsg(('Wave data unavailable — ' + (e.message || '')).slice(0, 110)); setTimeout(() => mapMsg(''), 7000);
+  } finally {
+    g.wvp = null;
+    if (mapGrid === g && mapState.layer === 'waves' && g.wv[mapState.waveModel]) drawMap(true);
+  }
+}
 function buildFields(k) {
-  const g = mapGrid, n = g.arr.length, F = { T: new Float32Array(n), P: new Float32Array(n), W: new Float32Array(n), C: new Float32Array(n), U: new Float32Array(n), V: new Float32Array(n) };
+  const g = mapGrid, n = g.arr.length, F = { T: new Float32Array(n), P: new Float32Array(n), W: new Float32Array(n), C: new Float32Array(n), U: new Float32Array(n), V: new Float32Array(n), H: new Float32Array(n), WP: new Float32Array(n), WU: new Float32Array(n), WV: new Float32Array(n) };
+  const wv = g.wv && g.wv[mapState.waveModel];
+  if (wv) {
+    const kw = wv.start + (k - g.start);
+    wv.arr.forEach((p, i) => {
+      const h = p.hourly || {}, v = a => (a && a[kw] != null) ? a[kw] : NaN;
+      const ht = v(h.wave_height), per = v(h.wave_period), d = v(h.wave_direction) * Math.PI / 180, s = 8 + per * 1.6;
+      F.H[i] = ht; F.WP[i] = per; F.WU[i] = -s * Math.sin(d); F.WV[i] = -s * Math.cos(d);
+    });
+  }
   g.arr.forEach((p, i) => {
     const h = p.hourly || {}, v = a => (a && a[k] != null) ? a[k] : NaN;
     F.T[i] = v(h.temperature_2m); F.P[i] = v(h.precipitation); F.C[i] = v(h.cloud_cover);
@@ -695,6 +741,7 @@ function drawMap(keep) {
   if (!map || !mapGrid) return;
   const g = mapGrid;
   mapState.hour = Math.max(0, Math.min(g.H - 1, mapState.hour));
+  if (mapState.layer === 'waves') fetchWaves(g);
   mapFields = buildFields(g.start + mapState.hour);
   mapState.hod = new Date(g.startMs + mapState.hour * 3600e3).getHours();
   $('#mapTime').textContent = timeLabel();
@@ -712,14 +759,14 @@ function drawField() {
   placeCanvas(fieldCv, size);
   off.width = w; off.height = h;
   const octx = off.getContext('2d'), img = octx.createImageData(w, h);
-  const L_ = LAYERS[mapState.layer], F = mapFields, vel = new Float32Array(w * h * 2), k = WIND_PX, vals = new Float32Array(w * h);
+  const wl = mapState.layer === 'waves', L_ = LAYERS[mapState.layer], F = mapFields, vel = new Float32Array(w * h * 2), k = WIND_PX, vals = new Float32Array(w * h);
   let vmin = Infinity, vmax = -Infinity;
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
     const ll = map.containerPointToLatLng([x * STEP + STEP / 2, y * STEP + STEP / 2]);
     const i = y * w + x, val = sampleF(F[L_.key], ll.lat, ll.lng);
     vals[i] = val;
     if (val === val) { if (val < vmin) vmin = val; if (val > vmax) vmax = val; }
-    const u = sampleF(F.U, ll.lat, ll.lng), v = sampleF(F.V, ll.lat, ll.lng);
+    const u = sampleF(wl ? F.WU : F.U, ll.lat, ll.lng), v = sampleF(wl ? F.WV : F.V, ll.lat, ll.lng);
     vel[i * 2] = u * k; vel[i * 2 + 1] = -v * k;       // NaN where there's no data
   }
   // colour scale: fixed, or stretched to what's currently in view
@@ -750,7 +797,7 @@ function drawLegend() {
   const [lo, hi] = mapState.range || [flo, fhi];
   const grad = s.map(([v, c]) => `rgb(${c.map(Math.round)}) ${((v - flo) / (fhi - flo) * 100).toFixed(1)}%`).join(',');
   const f = v => (hi - lo) < 10 ? v.toFixed(1) : Math.round(v);
-  const plus = !mapState.auto && (mapState.layer === 'precipitation' || mapState.layer === 'wind') ? '+' : '';
+  const plus = !mapState.auto && (mapState.layer === 'precipitation' || mapState.layer === 'wind' || mapState.layer === 'waves') ? '+' : '';
   $('#mapLegend').innerHTML = `<div class="lg" style="background:linear-gradient(90deg,${grad})"></div><div class="lgl"><span>${f(lo)}</span><span>${L_.unit}${mapState.auto ? ' · auto-scaled' : ''}</span><span>${f(hi)}${plus}</span></div>`;
 }
 function drawMarkers() {
@@ -762,9 +809,10 @@ function drawMarkers() {
   for (let r = 0; r < g.rows; r += step) for (let c = 0; c < g.cols; c += step) {
     const i = r * g.cols + c, lat = g.south + (g.north - g.south) * r / (g.rows - 1), lon = g.west + (g.east - g.west) * c / (g.cols - 1);
     if (!vb.contains([lat, lon])) continue;
-    const t = F.T[i], pr = F.P[i], ws = F.W[i], cl = F.C[i];
+    const t = F.T[i], pr = F.P[i], ws = F.W[i], cl = F.C[i], wh = F.H[i];
     let html = '', cls = 'mk', style = '', sz = size, tip = '';
     if (lay === 'temperature_2m') { if (t !== t) continue; html = Math.round(t) + '°'; style = `background:${tempColor(t)}`; tip = `${t.toFixed(1)}°C`; }
+    else if (lay === 'waves') { if (wh !== wh) continue; html = wh.toFixed(1); sz = 30 + Math.min(1, wh / 6) * 14; const c = ramp(WAVE_STOPS, wh); style = `background:rgb(${c.map(Math.round)});color:${wh > 3.2 ? '#fff' : '#111'}`; tip = `${wh.toFixed(1)} m · ${F.WP[i] === F.WP[i] ? F.WP[i].toFixed(0) + ' s' : ''}`; }
     else if (lay === 'precipitation') {
       if (pr !== pr) continue; html = pr >= 0.1 ? pr.toFixed(1) : '';
       sz = pr < 0.1 ? 10 : 26 + Math.min(1, pr / 4) * 18; style = pr < 0.1 ? 'background:rgba(150,160,180,.4)' : 'background:rgba(40,100,230,.85);color:#fff'; tip = `${pr.toFixed(1)} mm/h`;
@@ -780,6 +828,13 @@ function probe(e) {
   if (!mapGrid || !mapFields) return;
   const F = mapFields, a = e.latlng, s = f => sampleF(F[f], a.lat, a.lng);
   const t = s('T'), pr = s('P'), ws = s('W'), cl = s('C'), u = s('U'), v = s('V');
+  const wh = s('H'), wp = s('WP');
+  if (mapState.layer === 'waves') {
+    if (wh !== wh) return;
+    const wd = (Math.atan2(-s('WU'), -s('WV')) * 180 / Math.PI + 360) % 360;
+    L.popup({ closeButton: false, className: 'probe' }).setLatLng(a).setContent(`<b>${$('#mapTime').textContent}</b><br>Waves ${wh.toFixed(1)} m<br>Period ${wp.toFixed(0)} s<br>From ${compass(wd)}`).openOn(map);
+    return;
+  }
   if (t !== t) return;
   const d = (Math.atan2(-u, -v) * 180 / Math.PI + 360) % 360;
   L.popup({ closeButton: false, className: 'probe' }).setLatLng(a).setContent(
@@ -831,10 +886,12 @@ function frame() {
 $('#mapLayers').addEventListener('click', e => {
   const b = e.target.closest('[data-l]'); if (!b) return;
   mapState.layer = b.dataset.l;
+  $('#mapWaveWrap').hidden = mapState.layer !== 'waves';
   document.querySelectorAll('#mapLayers button').forEach(x => x.classList.toggle('on', x === b));
-  if (map) { drawField(); drawLegend(); drawMarkers(); }
+  if (map) { if (mapState.layer === 'waves' && mapGrid) { drawMap(); } else { drawField(); drawLegend(); drawMarkers(); } }
   updateVentusky();
 });
+$('#mapWave').addEventListener('change', e => { mapState.waveModel = e.target.value; LS.set('wx.wave', mapState.waveModel); if (map && mapGrid) drawMap(); });
 /* ---- time bar (Ventusky-style) & date ---- */
 let tlDayCount = 0;
 function buildTimeline() {

@@ -7,10 +7,15 @@ A single-page, installable weather app for personal use. It has a Met Office-sty
 - **Current conditions:** temperature, feels-like, wind and gusts, humidity, chance of rain, sunrise and sunset
 - **8-day strip** with icons, high/low and rain chance
 - **Hourly table** for any day: weather, temperature, feels-like, rain chance and mm, wind direction and speed, gusts, humidity, visibility, UV. Night hours are shaded.
-- **Model switching:** Best match, UK Met Office, ECMWF IFS, DWD ICON, NOAA GFS, Météo-France, Canada GEM. Your choice is remembered.
+- **Model switching:** Best match, UK Met Office, **UKV 2 km**, ECMWF IFS, ECMWF AIFS, DWD ICON, ICON-EU, ICON-D2, NOAA GFS, Météo-France, **AROME 1.5 km** and Canada GEM. Regional models (UKV, ICON-EU, ICON-D2, AROME) are dimmed outside their area, and if one has no data for your place the app falls back to Best match and says so. Your choice is remembered.
 - **Compare models:** overlay every model on one chart (temperature, rain or wind, next 72 hours). Hover or tap for values; tap legend items to hide models.
+- **Long range** (own section): three tabs.
+  - *16-day models:* highs, lows, rain and wind from every model that reaches that far (ECMWF IFS and AIFS 15 d, GFS 16 d, GEM 10 d, ICON and Met Office 7 d), with a model average, the min–max spread and a "models agree" indicator.
+  - *Ensemble spread:* a probability fan (10/25/50/75/90th percentile) for temperature, and the chance of rain per day, from ECMWF, AIFS, GEFS (up to 35 days), GEM, ICON and MOGREPS-G ensembles.
+  - *Weeks & months:* ECMWF extended-range and seasonal ensemble mean compared with the 1991–2020 average for the place. This is an anomaly guide only: the seasonal data is not bias-corrected, so treat it as a rough signal.
+- **Sea & waves** (own section): wave height, period and direction, swell and wind-wave split, sea temperature, a 48-hour table, an 8-day chart and a wave-model comparison. Models: ECMWF WAM, GFS Wave, ICON-EU WAM (EWAM, European seas), ICON GWAM, Météo-France MFWAM. Wave data only exists over the sea, so inland places show a prompt with coastal shortcuts. Open-Meteo serves at most 8 days of marine data.
 - **Sun & daylight:** sunrise, sunset, daylight length and change from the neighbouring day, with a live sun-position arc for today
-- **Weather map:** a Ventusky-style map with a smooth colour field (temperature, rain, wind speed or cloud), animated wind particles, a legend and click-anywhere readouts. It follows the selected model. Zoom from region level down to street level (max zoom 13).
+- **Weather map:** a Ventusky-style map with a smooth colour field (temperature, rain, wind speed or cloud), animated wind particles, a legend and click-anywhere readouts. It follows the selected model. A **Waves** layer (with its own wave-model selector) shows wave height with flow arrows moving in the wave direction; it is blank over land. Zoom from region level down to street level (max zoom 13).
   - **Time bar:** a Ventusky-style timeline with day blocks, 3-hourly ticks and a "now" marker. Click or drag to scrub through 72 hours; arrow keys step by 1 hour (Shift for 6, Page Up/Down for a day); the play button animates it.
   - **Date:** pick any date from 7 days back to 15 days ahead, or step with the ◀ ▶ buttons and "Today". The hour of day is kept when you change date. How far ahead you get depends on the model (ECMWF goes furthest).
   - **Colours:** fixed scale by default, or "Auto-scale colours" to stretch the legend to the values currently on screen, which brings out small differences when zoomed in.
@@ -28,6 +33,10 @@ A single-page, installable weather app for personal use. It has a Met Office-sty
 | --- | --- |
 | `index.html` | Page structure |
 | `style.css` | Styling (responsive, phone to desktop) |
+| `models.js` | Model registry (forecast, ensemble, wave), regions, and model-ID fallback logic |
+| `charts.js` | Small shared SVG chart helper used by the long-range and wave sections |
+| `longrange.js` | Long range section |
+| `waves.js` | Sea & waves section |
 | `app.js` | Data fetching, rendering, charts, map, search, auto-refresh |
 | `icons/` | Optional custom weather icons (drop SVG files here; see `icons/README.txt`) |
 | `theme.js` | Appearance settings panel; applies and saves colours, font and text size |
@@ -62,7 +71,7 @@ Open-Meteo's free tier has rate limits. Normal personal use (a few requests ever
 All in `app.js`:
 
 - **Default place:** `DEFAULT_LOC` (name, latitude, longitude)
-- **Models:** the `MODELS` array. Each `id` is an Open-Meteo model name; add or remove entries, and `COMPARE` follows automatically.
+- **Models:** the `MODELS`, `ENS_MODELS` and `WAVE_MODELS` arrays in `models.js`. Each entry has an `id` and an `ids` list of Open-Meteo model names to try in order; add or remove entries and the chips, comparison charts and map follow.
 - **Refresh interval:** `REFRESH_MS`
 - **Units:** temperatures are °C and wind is mph (`wind_speed_unit=mph` in `base()`). Change that parameter to `kmh`, `ms` or `kn`, and update the labels in `renderDay` and `renderHero`.
 - **Default colours:** `DEFAULT` and `PRESETS` in `theme.js` (and the matching variables at the top of `style.css`)
@@ -78,6 +87,10 @@ You can supply just a few; any missing file falls back to the Colour icon. Custo
 ## Updating after changes
 
 The service worker caches the app shell. After editing any file, bump `CACHE` in `sw.js` (e.g. `wx-shell-v8`) so installed copies pick up the change.
+
+## Model names and fallback
+
+Open-Meteo has renamed models over time and I couldn't check every name against the live service when building this. So each model lists several candidate names; the app tries them in turn when the service says a name is invalid, and remembers the one that works (browser storage key `wx.mid`). If a model never loads, find its current name in the [Open-Meteo docs](https://open-meteo.com/en/docs) and add it to that model's `ids` list in `models.js`. Climate averages for the Weeks & months tab are cached under `wx.clim`.
 
 ## Notes
 

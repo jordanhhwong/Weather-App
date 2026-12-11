@@ -1,5 +1,5 @@
-const CACHE = 'wx-shell-v7';
-const SHELL = ['./', 'index.html', 'style.css', 'app.js', 'theme.js', 'manifest.webmanifest', 'icon.svg', 'icon-192.png', 'icon-512.png'];
+const CACHE = 'wx-shell-v8';
+const SHELL = ['./', 'index.html', 'style.css', 'app.js', 'models.js', 'charts.js', 'longrange.js', 'waves.js', 'theme.js', 'manifest.webmanifest', 'icon.svg', 'icon-192.png', 'icon-512.png'];
 
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).then(() => self.skipWaiting()));

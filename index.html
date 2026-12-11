@@ -17,7 +17,7 @@
 <body>
 <header class="top">
   <div class="top-inner">
-    <div class="brand">"It is a relief to know that behind the grey clouds the sun still shines above" - Sam Jones, 2026</div>
+    <div class="brand">Weather</div>
     <form id="searchForm" class="search" autocomplete="off">
       <input id="searchInput" type="search" placeholder="Search for a place" aria-label="Search for a place">
       <button type="submit" aria-label="Search">Search</button>
@@ -80,11 +80,13 @@
       <button data-l="precipitation">Rain</button>
       <button data-l="wind">Wind</button>
       <button data-l="cloud_cover">Cloud</button>
+      <button data-l="waves">Waves</button>
     </div>
     <div class="mapctl">
-      <label class="chk"><input type="checkbox" id="mapAnim"> Animate wind</label>
+      <label class="chk"><input type="checkbox" id="mapAnim"> Animate flow</label>
       <label class="chk"><input type="checkbox" id="mapVals"> Show values</label>
       <label class="chk"><input type="checkbox" id="mapAuto"> Auto-scale colours</label>
+      <label class="chk" id="mapWaveWrap" hidden>Wave model <select id="mapWave"></select></label>
       <label class="chk">Basemap <select id="mapBase"></select></label>
     </div>
     <div class="mapwrap"><div id="map" aria-label="Weather map"></div><div id="mapMsg" class="mapmsg" hidden></div></div>
@@ -118,12 +120,31 @@
     <div class="legend" id="cmpLegend"></div>
   </section>
 
+  <section class="wrap panel" id="longPanel">
+    <div class="panel-head"><h2>Long range</h2><span class="muted" id="lrSub"></span></div>
+    <div class="tabs2" id="lrTabs">
+      <button data-t="daily" class="on">16-day models</button>
+      <button data-t="ens">Ensemble spread</button>
+      <button data-t="season">Weeks &amp; months</button>
+    </div>
+    <div id="lrBody"></div>
+  </section>
+
+  <section class="wrap panel" id="wavePanel">
+    <div class="panel-head"><h2>Sea &amp; waves</h2><span class="muted" id="wvSub"></span></div>
+    <div id="wvBody"></div>
+  </section>
+
   <footer class="wrap foot">
     Data: <a href="https://open-meteo.com/" target="_blank" rel="noopener">Open-Meteo</a> (CC BY 4.0) — national model outputs from DWD, ECMWF, NOAA, UK Met Office, Météo-France and others.
     For personal use. Not an official forecast.
   </footer>
 </main>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script src="models.js"></script>
 <script src="app.js"></script>
+<script src="charts.js"></script>
+<script src="longrange.js"></script>
+<script src="waves.js"></script>
 </body>
 </html>
