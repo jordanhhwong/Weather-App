@@ -16,6 +16,7 @@ A single-page, installable weather app for personal use. It has a Met Office-sty
   - **Colours:** fixed scale by default, or "Auto-scale colours" to stretch the legend to the values currently on screen, which brings out small differences when zoomed in.
   - **Values:** optional number markers (every forecast point that fits on screen).
   - **Basemaps:** four keyless options (OpenStreetMap, CARTO Light, Esri Satellite, OpenTopoMap); if one is blocked it switches to the next automatically. "Open in Ventusky" jumps to the same area there.
+- **Customise:** the ◐ Customise button opens a panel to change the page, panel, header and night-shading backgrounds; main, secondary and header text colours; accent and border colours; font (six system fonts) and text size (85–130%). Six presets (Default, Dark, High contrast, Sepia, Slate, Forest). Changes apply instantly and are remembered in this browser; Export / Import copies them to another device.
 - **Places:** search by name, use your current location, and save favourites (stored on the device).
 - **Auto-updating:** refreshes every 15 minutes, and again when you return to the app after about 10 minutes or come back online.
 - **Offline:** the app shell is cached, and the last good forecast is shown if the network is down.
@@ -26,7 +27,8 @@ A single-page, installable weather app for personal use. It has a Met Office-sty
 | --- | --- |
 | `index.html` | Page structure |
 | `style.css` | Styling (responsive, phone to desktop) |
-| `app.js` | Data fetching, rendering, charts, search, auto-refresh |
+| `app.js` | Data fetching, rendering, charts, map, search, auto-refresh |
+| `theme.js` | Appearance settings panel; applies and saves colours, font and text size |
 | `sw.js` | Service worker (offline app shell) |
 | `manifest.webmanifest` | Install metadata |
 | `icon.svg`, `icon-192.png`, `icon-512.png` | App icons |
@@ -61,11 +63,11 @@ All in `app.js`:
 - **Models:** the `MODELS` array. Each `id` is an Open-Meteo model name; add or remove entries, and `COMPARE` follows automatically.
 - **Refresh interval:** `REFRESH_MS`
 - **Units:** temperatures are °C and wind is mph (`wind_speed_unit=mph` in `base()`). Change that parameter to `kmh`, `ms` or `kn`, and update the labels in `renderDay` and `renderHero`.
-- **Colours:** CSS variables at the top of `style.css`
+- **Default colours:** `DEFAULT` and `PRESETS` in `theme.js` (and the matching variables at the top of `style.css`)
 
 ## Updating after changes
 
-The service worker caches the app shell. After editing any file, bump `CACHE` in `sw.js` (e.g. `wx-shell-v6`) so installed copies pick up the change.
+The service worker caches the app shell. After editing any file, bump `CACHE` in `sw.js` (e.g. `wx-shell-v7`) so installed copies pick up the change.
 
 ## Notes
 
@@ -75,4 +77,5 @@ The service worker caches the app shell. After editing any file, bump `CACHE` in
 - Opening `index.html` from disk (a `file://` address) can make OpenStreetMap refuse tiles because no referrer is sent. Use the hosted or localhost address.
 - The map needs an internet connection (Leaflet and the base tiles are loaded from the web, not cached by the app).
 - Model availability varies by location. If a model has no data for your area, it is omitted from the comparison chart.
+- Appearance settings are stored under `wx.theme` in `localStorage`. Clearing site data resets them.
 - Saved places, the chosen model and the last forecast live in the browser's `localStorage`, so they are per device and per browser.
