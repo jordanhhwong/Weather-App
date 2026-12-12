@@ -106,6 +106,7 @@
       '<div class="crow"><label for="tpack">Weather icons</label><select id="tpack">' + Object.keys(PACKS).map(function (k) { return '<option value="' + k + '">' + PACKS[k] + '</option>'; }).join('') + '</select></div>' +
       '<div class="crow"><label for="tsize">Text size <code id="tsizev"></code></label><input type="range" id="tsize" min="85" max="130" step="5"></div>' +
       '<p class="hint">Changes apply instantly and are remembered on this device. They don’t carry over to other devices — use Export / Import to copy them.</p></div>' +
+      '<div class="xfer" id="themeXfer" hidden><p class="msg" id="xferMsg"></p><textarea id="xferText" spellcheck="false" aria-label="Theme settings text"></textarea><div class="row"><button type="button" id="xferCopy">Copy</button><button type="button" id="xferSave">Save file</button><button type="button" id="xferLoad">Open file…</button><button type="button" class="primary" id="xferApply">Apply</button><button type="button" id="xferClose">Close</button><input type="file" id="xferFile" accept=".json,application/json,text/plain" hidden></div></div>' +
       '<div class="drawer-foot"><button type="button" id="themeReset">Reset</button><button type="button" id="themeExport">Export</button><button type="button" id="themeImport">Import</button><span class="sp"></span><button type="button" class="primary" id="themeDone">Done</button></div>';
     panel.innerHTML = h;
     document.body.appendChild(panel);
@@ -142,20 +143,46 @@
       theme = p; apply(theme); save(theme); sync();
     });
     $('themeReset').addEventListener('click', function () { theme = clone(DEFAULT); apply(theme); save(theme); sync(); });
-    $('themeExport').addEventListener('click', function () {
-      var txt = JSON.stringify(theme);
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        navigator.clipboard.writeText(txt).then(function () { $('themeExport').textContent = 'Copied ✓'; setTimeout(function () { $('themeExport').textContent = 'Export'; }, 1800); },
-          function () { window.prompt('Copy your theme:', txt); });
-      } else window.prompt('Copy your theme:', txt);
+    // Export / Import use a visible text box: window.prompt and the clipboard API are blocked in many
+    // browsers and installed apps, which made the old buttons look like they did nothing.
+    var X = { box: $('themeXfer'), text: $('xferText'), msg: $('xferMsg') };
+    function xfer(mode) {
+      X.mode = mode; X.box.hidden = false;
+      $('xferCopy').hidden = $('xferSave').hidden = mode !== 'export';
+      $('xferApply').hidden = $('xferLoad').hidden = mode !== 'import';
+      X.text.readOnly = mode === 'export';
+      if (mode === 'export') { X.text.value = JSON.stringify(theme); X.msg.textContent = 'Copy this text, or save it as a file, then use Import on your other device.'; X.text.focus(); X.text.select(); }
+      else { X.text.value = ''; X.msg.textContent = 'Paste a theme exported from this app (or open a saved file), then press Apply.'; X.text.focus(); }
+    }
+    $('themeExport').addEventListener('click', function () { xfer('export'); });
+    $('themeImport').addEventListener('click', function () { xfer('import'); });
+    $('xferClose').addEventListener('click', function () { X.box.hidden = true; });
+    $('xferCopy').addEventListener('click', function () {
+      X.text.focus(); X.text.select();
+      var ok = false; try { ok = document.execCommand('copy'); } catch (e) { /* ignore */ }
+      if (!ok && navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(X.text.value).then(function () { X.msg.textContent = 'Copied to the clipboard ✓'; }, function () { X.msg.textContent = 'Couldn’t copy automatically — the text is selected, so use your device’s Copy.'; });
+      } else X.msg.textContent = ok ? 'Copied to the clipboard ✓' : 'Couldn’t copy automatically — the text is selected, so use your device’s Copy.';
     });
-    $('themeImport').addEventListener('click', function () {
-      var txt = window.prompt('Paste a theme exported from this app:'); if (!txt) return;
+    $('xferSave').addEventListener('click', function () {
       try {
-        var s = JSON.parse(txt), t = clone(DEFAULT);
-        for (var k in DEFAULT) if (k in s && valid(k, s[k])) t[k] = s[k];
-        theme = t; apply(theme); save(theme); sync();
-      } catch (e) { window.alert('That doesn’t look like a theme from this app.'); }
+        var u = URL.createObjectURL(new Blob([X.text.value], { type: 'application/json' })), a = document.createElement('a');
+        a.href = u; a.download = 'weather-theme.json'; document.body.appendChild(a); a.click(); a.remove(); setTimeout(function () { URL.revokeObjectURL(u); }, 1000);
+        X.msg.textContent = 'Saved as weather-theme.json ✓';
+      } catch (e) { X.msg.textContent = 'Couldn’t save a file here — copy the text instead.'; }
+    });
+    $('xferLoad').addEventListener('click', function () { $('xferFile').click(); });
+    $('xferFile').addEventListener('change', function (e) {
+      var f = e.target.files && e.target.files[0]; if (!f) return;
+      var r = new FileReader(); r.onload = function () { X.text.value = String(r.result || ''); X.msg.textContent = 'File loaded — press Apply.'; }; r.readAsText(f); e.target.value = '';
+    });
+    $('xferApply').addEventListener('click', function () {
+      try {
+        var s = JSON.parse(X.text.value), t = clone(DEFAULT), n = 0;
+        for (var k in DEFAULT) if (k in s && valid(k, s[k])) { t[k] = s[k]; n++; }
+        if (!n) throw new Error('empty');
+        theme = t; apply(theme); save(theme); sync(); X.msg.textContent = 'Theme applied ✓';
+      } catch (e) { X.msg.textContent = 'That doesn’t look like a theme from this app.'; }
     });
   });
 })();
