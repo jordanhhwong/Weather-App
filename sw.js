@@ -1,4 +1,4 @@
-const CACHE = 'wx-shell-v9';
+const CACHE = 'wx-shell-v12';
 const SHELL = ['./', 'index.html', 'style.css', 'app.js', 'models.js', 'charts.js', 'longrange.js', 'waves.js', 'theme.js', 'manifest.webmanifest', 'icon.svg', 'icon-192.png', 'icon-512.png'];
 
 self.addEventListener('install', e => {

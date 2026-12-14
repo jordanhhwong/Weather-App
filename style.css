@@ -248,3 +248,6 @@ table.grid{border-collapse:separate;border-spacing:0;min-width:100%;font-size:ca
 .wvnow b{font-size:calc(17px * var(--fs,1))}
 
 [hidden]{display:none!important}
+
+.chipsep{flex-basis:100%;font-size:calc(12px * var(--fs,1));text-transform:uppercase;letter-spacing:.5px;color:var(--muted);margin-top:4px}
+.cmpmore{margin-top:10px;font-size:calc(13.5px * var(--fs,1))}

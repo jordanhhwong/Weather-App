@@ -7,13 +7,13 @@ A single-page, installable weather app for personal use. It has a Met Office-sty
 - **Current conditions:** temperature, feels-like, wind and gusts, humidity, chance of rain, sunrise and sunset
 - **8-day strip** with icons, high/low and rain chance
 - **Hourly table** for any day: weather, temperature, feels-like, rain chance and mm, wind direction and speed, gusts, humidity, visibility, UV. Night hours are shaded.
-- **Model switching:** Best match, UK Met Office, **UKV 2 km**, ECMWF IFS, ECMWF AIFS, DWD ICON, ICON-EU, ICON-D2, NOAA GFS, Météo-France, **AROME 1.5 km** and Canada GEM. Regional models (UKV, ICON-EU, ICON-D2, AROME) are dimmed outside their area, and if one has no data for your place the app falls back to Best match and says so. Your choice is remembered.
+- **Model switching:** one chip per model family — **Best match** (picks the model for the selected place and says why; UK → Met Office, France → Météo-France, central Europe → ICON, rest of Europe and most of the world → ECMWF, US → GFS, southern Canada and north → GEM; edit `BEST_RULES` in `models.js` to change this), UK Met Office, ECMWF IFS, DWD ICON, NOAA GFS, Météo-France and Canada GEM — with a second row of high-resolution and regional models (UKV 2 km, ECMWF AIFS, ICON-EU, ICON-D2, AROME 1.5 km). The blends in the first row already include the high-resolution models, so the comparison chart shows each family once by default, with a checkbox to add the extras. Regional models (UKV, ICON-EU, ICON-D2, AROME) are dimmed outside their area, and if one has no data for your place the app falls back to Best match and says so. Your choice is remembered.
 - **Compare models:** overlay every model on one chart (temperature, rain or wind, next 72 hours). Hover or tap for values; tap legend items to hide models.
 - **Long range** (own section): three tabs.
-  - *16-day models:* highs, lows, rain and wind from every model that reaches that far (ECMWF IFS and AIFS 15 d, GFS 16 d, GEM 10 d, ICON and Met Office 7 d), with a model average, the min–max spread and a "models agree" indicator.
+  - *16-day models:* highs, lows, rain and wind from every model that reaches that far (ECMWF IFS and AIFS 15 d, GFS 16 d, GEM 10 d, ICON and Met Office 7 d), with a model average, the min–max spread and a "models agree" indicator. The average and the agreement indicator count each model family once, so ECMWF IFS and AIFS don't count twice.
   - *Ensemble spread:* a probability fan (10/25/50/75/90th percentile) for temperature, and the chance of rain per day, from ECMWF, AIFS, GEFS (up to 35 days), GEM, ICON and MOGREPS-G ensembles.
   - *Weeks & months:* ECMWF extended-range and seasonal ensemble mean compared with the 1991–2020 average for the place. This is an anomaly guide only: the seasonal data is not bias-corrected, so treat it as a rough signal.
-- **Sea & waves** (own section): wave height, period and direction, swell and wind-wave split, sea temperature, a 48-hour table, an 8-day chart and a wave-model comparison. Models: ECMWF WAM, GFS Wave, ICON-EU WAM (EWAM, European seas), ICON GWAM, Météo-France MFWAM. Wave data only exists over the sea, so inland places show a prompt with coastal shortcuts. Open-Meteo serves at most 8 days of marine data.
+- **Sea & waves** (own section): wave height, period and direction, swell and wind-wave split, sea temperature, a 48-hour table, an 8-day chart and a wave-model comparison. Models: ECMWF WAM, GFS Wave, DWD ICON waves (the European EWAM where it covers, otherwise the global GWAM) and Météo-France MFWAM. Wave data only exists over the sea, so inland places show a prompt with coastal shortcuts. Open-Meteo serves at most 8 days of marine data.
 - **Sun & daylight:** sunrise, sunset, daylight length and change from the neighbouring day, with a live sun-position arc for today
 - **Weather map:** a Ventusky-style map with a smooth colour field (temperature, rain, wind speed or cloud), animated wind particles, a legend and click-anywhere readouts. It follows the selected model. A **Waves** layer (with its own wave-model selector) shows wave height with flow arrows moving in the wave direction; it is blank over land. Zoom from region level down to street level (max zoom 13).
   - **Time bar:** a Ventusky-style timeline with day blocks, 3-hourly ticks and a "now" marker. Click or drag to scrub through 72 hours; arrow keys step by 1 hour (Shift for 6, Page Up/Down for a day); the play button animates it.
@@ -87,6 +87,10 @@ You can supply just a few; any missing file falls back to the Colour icon. Custo
 ## Updating after changes
 
 The service worker caches the app shell. After editing any file, bump `CACHE` in `sw.js` (e.g. `wx-shell-v8`) so installed copies pick up the change.
+
+## Rate limits
+
+Open-Meteo's free tier allows roughly 600 weighted calls a minute, and a request counts once per location, so the map grid (117 points) is expensive. The app keeps well under that: all requests go through a rolling budget that queues bursts instead of failing, a rate-limit reply is retried after a pause, the model comparison is kept per place (not re-fetched when you change model), clicking through models quickly only loads the last one, and the map only loads data once it is near the screen. Switching back to a model you've already viewed on the map reuses its cached data for 20 minutes. The limit is `API_BUDGET` in `app.js` if you want to change it.
 
 ## Model names and fallback
 

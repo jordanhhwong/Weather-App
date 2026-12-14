@@ -50,22 +50,23 @@
     const lo = [], hi = [], avg = [];
     for (let i = 0; i < n; i++) {
       const v = shown.map(m => valsOf(m)[i]).filter(x => x != null);
-      lo.push(v.length > 1 ? Math.min(...v) : null); hi.push(v.length > 1 ? Math.max(...v) : null); avg.push(v.length > 1 ? mean(v) : null);
+      const fv = famVals(shown, m => valsOf(m)[i]);        // one value per model family, so IFS + AIFS count once
+      lo.push(v.length > 1 ? Math.min(...v) : null); hi.push(v.length > 1 ? Math.max(...v) : null); avg.push(v.length > 1 && fv.length ? mean(fv) : null);
     }
     const tabs = Object.keys(DV).map(k => `<button data-v="${k}" class="${k === S.dvar ? 'on' : ''}">${DV[k].label}</button>`).join('');
     const legend = ids.map(m => `<button data-m="${m.id}" class="${S.hidden.has(m.id) ? 'off' : ''}"><i style="background:${m.color}"></i>${esc(m.name)} <span class="muted">· ${horizon(m)} d</span></button>`).join('');
     // summary table (mean of all models that cover the day)
     const rows = dates.map((t, i) => {
-      const get = key => ids.map(m => d.res[m.id][key][i]).filter(x => x != null);
+      const get = key => famVals(ids, m => d.res[m.id][key][i]);   // per model family
       const hiV = get('temperature_2m_max'), loV = get('temperature_2m_min'), rn = get('precipitation_sum'), wd = get('wind_speed_10m_max');
       if (!hiV.length) return '';
       const codeM = ids.find(m => d.res[m.id].weather_code && d.res[m.id].weather_code[i] != null);
       const code = codeM ? d.res[codeM.id].weather_code[i] : null;
       const spread = hiV.length > 1 ? Math.max(...hiV) - Math.min(...hiV) : null;
-      const ag = spread == null ? ['one model', 'n'] : spread <= 2 ? ['High', 'h'] : spread <= 4 ? ['Medium', 'm'] : ['Low', 'l'];
+      const ag = spread == null ? ['one model family', 'n'] : spread <= 2 ? ['High', 'h'] : spread <= 4 ? ['Medium', 'm'] : ['Low', 'l'];
       return `<tr><th>${fmtDay(t, true)}</th><td>${code == null ? '' : icon(code, true)}</td><td><b>${deg(mean(hiV))}</b> / ${deg(mean(loV))}</td>` +
         `<td>${rn.length ? mean(rn).toFixed(1) + ' mm' : '–'}</td><td>${wd.length ? Math.round(mean(wd)) + ' mph' : '–'}</td>` +
-        `<td><span class="agree ${ag[1]}" title="${hiV.length} model${hiV.length > 1 ? 's' : ''}${spread == null ? '' : ', highs span ' + spread.toFixed(1) + '°C'}"></span>${ag[0]}</td></tr>`;
+        `<td><span class="agree ${ag[1]}" title="${hiV.length} model famil${hiV.length > 1 ? 'ies' : 'y'}${spread == null ? '' : ', highs span ' + spread.toFixed(1) + '°C'}"></span>${ag[0]}</td></tr>`;
     }).join('');
     body.innerHTML = `
       <div class="tabs2" id="lrVar">${tabs}</div>

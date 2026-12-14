@@ -28,6 +28,8 @@ const state = {
   fetchedAt: 0,
   offline: false,
   cmpVar: 'temperature_2m',
+  bestUsed: null,
+  cmpMore: LS.get('wx.cmpmore', false) === true,
   cmp: null,
   hidden: new Set()
 };
@@ -188,14 +190,43 @@ function agoText(ts) {
 const modelInfo = id => MODELS.find(m => m.id === id) || MODELS[0];
 
 /* ---------- data ---------- */
-async function getJSON(url) {
-  const r = await fetch(url);
-  if (!r.ok) {
+/* Open-Meteo's free tier allows ~600 weighted calls a minute, and a request counts once per location
+   (the map grid is 117 locations). Every request goes through this budget so bursts wait instead of failing. */
+const API_BUDGET = 420, apiLog = [], sleep = ms => new Promise(r => setTimeout(r, ms));
+function estCost(url) {
+  try {
+    const q = new URL(url).searchParams, locs = (q.get('latitude') || '0').split(',').length;
+    const n = k => (q.get(k) ? q.get(k).split(',').length : 0);
+    let days = +q.get('forecast_days') || 7;
+    if (q.get('start_date') && q.get('end_date')) days = Math.max(1, Math.round((Date.parse(q.get('end_date')) - Date.parse(q.get('start_date'))) / 864e5) + 1);
+    return locs * Math.max(1, (n('hourly') + n('daily') + n('current')) / 10, days / 14);
+  } catch { return 1; }
+}
+async function throttle(cost, urgent) {
+  for (;;) {
+    const now = Date.now();
+    while (apiLog.length && now - apiLog[0].t > 60000) apiLog.shift();
+    const used = apiLog.reduce((s, x) => s + x.c, 0);
+    if (urgent || used + cost <= API_BUDGET || !apiLog.length) { apiLog.push({ t: now, c: cost }); return; }
+    window.dispatchEvent(new CustomEvent('wx-throttle', { detail: true }));
+    await sleep(Math.min(60000 - (now - apiLog[0].t) + 50, 5000));
+  }
+}
+async function getJSON(url, opts) {
+  const cost = estCost(url);
+  await throttle(cost, opts && opts.urgent);
+  for (let attempt = 0; ; attempt++) {
+    const r = await fetch(url);
+    if (r.ok) return r.json();
     let msg = 'HTTP ' + r.status;
     try { const j = await r.json(); if (j.reason) msg = j.reason; } catch { /* ignore */ }
-    throw new Error(msg);
+    if ((r.status === 429 || /limit exceeded|too many requests/i.test(msg)) && attempt < 2) {
+      apiLog.push({ t: Date.now(), c: API_BUDGET });          // we're over: make everything else wait for the window to clear
+      window.dispatchEvent(new CustomEvent('wx-throttle', { detail: true }));
+      await sleep(attempt ? 30000 : 15000); continue;
+    }
+    throw new Error(r.status === 429 || /limit exceeded/i.test(msg) ? 'Open-Meteo rate limit reached — wait a minute and try again' : msg);
   }
-  return r.json();
 }
 const base = () => `latitude=${state.loc.lat}&longitude=${state.loc.lon}&timezone=auto&wind_speed_unit=mph`;
 const cacheKey = () => `${state.loc.lat},${state.loc.lon},${state.model}`;
@@ -206,19 +237,26 @@ async function refresh() {
   const my = ++inflight;
   setStatus('Updating…');
   const get = id => getJSON(`https://api.open-meteo.com/v1/forecast?${base()}&models=${id}&forecast_days=8` +
-    `&hourly=${HOURLY.join(',')}&daily=${DAILY.join(',')}&current=${CURRENT.join(',')}`);
+    `&hourly=${HOURLY.join(',')}&daily=${DAILY.join(',')}&current=${CURRENT.join(',')}`, { urgent: true });
   try {
     let data, warn = '';
+    const pick = state.model === 'best_match' ? bestFor(state.loc.lat, state.loc.lon) : null;
+    state.bestUsed = null;
     try {
-      data = await withModel(state.model, get);
+      data = await withModel(pick ? pick.id : state.model, get);
       if (!hasData(data)) throw new NoData();
+      if (pick) state.bestUsed = pick.id;
     } catch (e) {
-      if (state.model === 'best_match' || !(e.noData || isModelErr(e))) throw e;
-      const m = modelById(state.model);
-      warn = e.noData
-        ? `${m.name} has no data for this location${m.regionName ? ' (it covers ' + m.regionName + ')' : ''} — showing Best match instead.`
-        : `${m.name} isn’t available right now — showing Best match instead.`;
-      data = await withModel('best_match', get);
+      if (!(e.noData || isModelErr(e))) throw e;
+      if (pick) { state.bestUsed = 'auto'; data = await withModel('best_match', get); }      // picked model unavailable: let Open-Meteo choose
+      else {
+        const m = modelById(state.model);
+        warn = e.noData
+          ? `${m.name} has no data for this location${m.regionName ? ' (it covers ' + m.regionName + ')' : ''} — showing Best match instead.`
+          : `${m.name} isn’t available right now — showing Best match instead.`;
+        data = await withModel('best_match', get);
+        state.bestUsed = bestFor(state.loc.lat, state.loc.lon).id;
+      }
     }
     if (my !== inflight) return;
     state.modelWarn = warn;
@@ -243,15 +281,20 @@ async function refresh() {
   }
 }
 
-async function loadCompare() {
-  const key = cacheKey(), out = {};
-  const list = COMPARE.filter(m => inRegion(m, state.loc.lat, state.loc.lon));
+const compareList = () => (state.cmpMore ? COMPARE.concat(COMPARE_MORE) : COMPARE).filter(m => inRegion(m, state.loc.lat, state.loc.lon));
+async function loadCompare(onlyMissing) {
+  const key = cacheKey(), loc = `${state.loc.lat},${state.loc.lon}`;
+  // The comparison doesn't depend on which model is selected, so keep it for the same place (14 min) and only fetch what's missing.
+  const out = state.cmp && state.cmpLoc === loc && Date.now() - state.cmpTs < 14 * 60e3 ? Object.assign({}, state.cmp) : {};
+  const list = compareList().filter(m => !out[m.id]);
+  if (!list.length && Object.keys(out).length) { state.cmp = out; renderCompare(); return; }
   await Promise.all(list.map(m =>
     withModel(m.id, id => getJSON(`https://api.open-meteo.com/v1/forecast?${base()}&models=${id}&forecast_days=4&hourly=temperature_2m,precipitation,wind_speed_10m`))
       .then(d => { if (hasData(d)) out[m.id] = d.hourly; }, () => { /* skip models that fail */ })));
-  if (key !== cacheKey()) return;
+  if (loc !== `${state.loc.lat},${state.loc.lon}`) return;
   if (!Object.keys(out).length) { $('#cmpChart').innerHTML = '<p class="muted">Model comparison unavailable right now.</p>'; return; }
-  state.cmp = out;
+  if (state.cmpLoc !== loc || list.length === compareList().length) state.cmpTs = Date.now();
+  state.cmpLoc = loc; state.cmp = out;
   renderCompare();
 }
 
@@ -312,13 +355,19 @@ function renderSaved() {
 }
 
 function renderModels() {
-  $('#models').innerHTML = MODELS.map(m => {
+  const chip = m => {
     const off = !inRegion(m, state.loc.lat, state.loc.lon);
     return `<button role="tab" aria-selected="${m.id === state.model}" data-model="${m.id}" class="${m.id === state.model ? 'on' : ''}${off ? ' off' : ''}"` +
       `${off ? ` title="Covers ${esc(m.regionName)} only — this place is outside its area"` : ''}>${esc(m.name)}</button>`;
-  }).join('');
-  const m = modelInfo(state.model);
-  $('#modelNote').textContent = state.modelWarn || m.note;
+  };
+  $('#models').innerHTML = MAIN_MODELS.map(chip).join('') + '<span class="chipsep" role="presentation">High-resolution &amp; regional</span>' + MORE_MODELS.map(chip).join('');
+  const note = $('#modelNote');
+  if (state.model === 'best_match' && !state.modelWarn) {
+    const p = bestFor(state.loc.lat, state.loc.lon), used = state.bestUsed;
+    note.innerHTML = used === 'auto'
+      ? `<b>Best match here:</b> Open-Meteo’s automatic pick, because ${esc(modelById(p.id).name)} had no data for this place.`
+      : `<b>Best match here: ${esc(modelById(p.id).name)}.</b> ${esc(p.why)}`;
+  } else note.textContent = state.modelWarn || modelInfo(state.model).note;
 }
 
 function renderDays() {
@@ -434,7 +483,7 @@ function renderCompare() {
   const start = Math.max(0, times.indexOf(state.data.current.time.slice(0, 13) + ':00'));
   const N = 72, end = Math.min(times.length, start + N);
   const xs = times.slice(start, end);
-  const series = COMPARE.filter(m => c[m.id]).map(m => ({ m, vals: (c[m.id][v] || []).slice(start, end) }))
+  const series = compareList().filter(m => c[m.id]).map(m => ({ m, vals: (c[m.id][v] || []).slice(start, end) }))
     .filter(s => s.vals.some(x => x != null));
   $('#cmpLegend').innerHTML = series.map(s =>
     `<button data-m="${s.m.id}" class="${state.hidden.has(s.m.id) ? 'off' : ''}"><i style="background:${s.m.color}"></i>${esc(s.m.name)}</button>`).join('');
@@ -543,7 +592,7 @@ let mapTimer, mapPlayTimer, tileErrs = 0, tileErrTimer, mapVisible = true;
 const gridCache = {}, gridPending = {};
 const pad2 = n => String(n).padStart(2, '0');
 const isoLocal = d => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
-const mapState = { layer: 'temperature_2m', hour: 0, hod: new Date().getHours(), date: isoLocal(new Date()), anim: !reduceMotion, values: false, auto: false, range: null, waveModel: LS.get('wx.wave', 'best_match') };
+const mapState = { layer: 'temperature_2m', hour: 0, hod: new Date().getHours(), date: isoLocal(new Date()), anim: !reduceMotion, values: false, auto: false, range: null, waveModel: normWave(LS.get('wx.wave', 'best_match')) };
 const P = { parts: [], raf: null, ctx: null, vel: null, vw: 0, vh: 0, W: 0, H: 0 };
 
 const TEMP_STOPS = [[-15, [120, 80, 200]], [-5, [60, 120, 230]], [0, [80, 190, 230]], [8, [120, 200, 120]], [15, [250, 220, 90]], [25, [245, 150, 60]], [35, [220, 60, 50]]];
@@ -614,8 +663,9 @@ function initMap() {
   map.on('resize', () => redrawAll());
   map.on('click', probe);
   if ('IntersectionObserver' in window) {
+    new IntersectionObserver(es => { mapNear = es[0].isIntersecting; if (mapNear && (mapDirty || !mapGrid)) loadGrid(); }, { rootMargin: '300px' }).observe($('#map'));
     new IntersectionObserver(es => { mapVisible = es[0].isIntersecting; mapVisible ? startParticles() : stopParticles(false); }).observe($('#map'));
-  }
+  } else { mapNear = true; }
   document.addEventListener('visibilitychange', () => document.hidden ? stopParticles(false) : startParticles());
   updateVentusky();
 }
@@ -632,8 +682,11 @@ function mapWindow() {
   const iso = t => t.toISOString().slice(0, 10), last = iso(en > limit ? limit : en);
   return { st, startDate: iso(st), endDate: last < iso(st) ? iso(st) : last };
 }
+let mapNear = false, mapDirty = false;
 async function loadGrid() {
   if (!map) return;
+  if (!mapNear) { mapDirty = true; return; }       // not on screen yet: it loads when you scroll to the map
+  mapDirty = false;
   const w = mapWindow(), b = map.getBounds().pad(0.04), date = mapState.date, model = state.model;
   const south = Math.max(-85, b.getSouth()), north = Math.min(85, b.getNorth()), west = b.getWest(), east = b.getEast();
   const key = [model, w.startDate, w.endDate, south.toFixed(1), north.toFixed(1), west.toFixed(1), east.toFixed(1)].join('|');
@@ -688,7 +741,11 @@ async function fetchWaves(g) {
     const url = id => `https://marine-api.open-meteo.com/v1/marine?latitude=${lats.join(',')}&longitude=${lons.join(',')}` +
       `${id === 'best_match' ? '' : '&models=' + id}&timezone=GMT&start_date=${iso(g.startMs)}&end_date=${iso(g.startMs + (g.H - 1) * 3600e3)}` +
       `&hourly=wave_height,wave_period,wave_direction`;
-    const j = await withModel(model, id => getJSON(url(id)), WAVE_MODELS), arr = Array.isArray(j) ? j : [j];
+    const wm = waveById(model), parts = wm.parts || [model], hasPt = p => !!(p && p.hourly && p.hourly.wave_height && p.hourly.wave_height.some(v => v != null));
+    const got = await Promise.all(parts.map(pid => withModel(pid, id => getJSON(url(id)), wm.parts ? WAVE_PARTS : WAVE_MODELS)
+      .then(j => (Array.isArray(j) ? j : [j]), e => { if (parts.length === 1) throw e; return null; })));
+    const base = got.find(Boolean); if (!base) throw new Error('no wave data');
+    const arr = base.map((_, i) => { for (const gp of got) if (gp && hasPt(gp[i])) return gp[i]; return base[i]; });   // regional model where it has data, else global
     if (!arr.some(p => p.hourly && p.hourly.wave_height && p.hourly.wave_height.some(v => v != null))) throw new Error(`${waveById(model).name} has no wave data in this view (sea only)`);
     let start = arr[0].hourly.time.indexOf(new Date(g.startMs).toISOString().slice(0, 13) + ':00'); if (start < 0) start = 0;
     g.wv[model] = { arr, start };
@@ -1028,8 +1085,11 @@ $('#locateBtn').addEventListener('click', () => {
 $('#models').addEventListener('click', e => {
   const b = e.target.closest('[data-model]'); if (!b || b.dataset.model === state.model) return;
   state.model = b.dataset.model; LS.set('wx.model', state.model);
-  renderModels(); refresh();
+  renderModels();
+  clearTimeout(modelTimer); modelTimer = setTimeout(refresh, 400);   // clicking through models quickly only loads the last one
 });
+let modelTimer;
+window.addEventListener('wx-throttle', () => setStatus('Waiting for the API rate limit…'));
 $('#days').addEventListener('click', e => {
   const b = e.target.closest('[data-day]'); if (!b) return;
   state.day = +b.dataset.day; renderDays(); renderDay();
@@ -1049,6 +1109,11 @@ $('#cmpTabs').addEventListener('click', e => {
   state.cmpVar = b.dataset.v;
   document.querySelectorAll('#cmpTabs button').forEach(x => x.classList.toggle('on', x === b));
   renderCompare();
+});
+$('#cmpMore').checked = state.cmpMore;
+$('#cmpMore').addEventListener('change', e => {
+  state.cmpMore = e.target.checked; LS.set('wx.cmpmore', state.cmpMore);
+  if (state.cmpMore) loadCompare(true); else renderCompare();
 });
 $('#cmpLegend').addEventListener('click', e => {
   const b = e.target.closest('[data-m]'); if (!b) return;

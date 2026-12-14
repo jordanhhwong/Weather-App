@@ -4,7 +4,7 @@
   const panel = document.getElementById('wavePanel');
   if (!panel) return;
   const body = document.getElementById('wvBody');
-  const S = { model: LS.get('wx.wave', 'best_match'), key: '', ts: 0, data: {}, errs: {}, visible: false, shown: false, tok: 0 };
+  const S = { model: normWave(LS.get('wx.wave', 'best_match')), used: {}, key: '', ts: 0, data: {}, errs: {}, visible: false, shown: false, tok: 0 };
   if (!WAVE_MODELS.some(m => m.id === S.model)) S.model = 'best_match';
 
   const HOURLY = 'wave_height,wave_direction,wave_period,swell_wave_height,swell_wave_direction,swell_wave_period,' +
@@ -24,11 +24,24 @@
     const k = locKey();
     if (S.key === k && Date.now() - S.ts < 30 * 60 * 1000) return;
     const data = {}, errs = {};
-    await Promise.all(WAVE_MODELS.map(m =>
-      withModel(m.id, id => getJSON(`https://marine-api.open-meteo.com/v1/marine?latitude=${state.loc.lat}&longitude=${state.loc.lon}` +
-        `${id === 'best_match' ? '' : '&models=' + id}&hourly=${HOURLY}&forecast_days=8&timezone=auto`), WAVE_MODELS)
-        .then(d => { if (has(d.hourly)) data[m.id] = d.hourly; else errs[m.id] = 'no data here'; },
-          e => { errs[m.id] = e.message || 'error'; })));
+    const one = (pid, list) => withModel(pid, id => getJSON(`https://marine-api.open-meteo.com/v1/marine?latitude=${state.loc.lat}&longitude=${state.loc.lon}` +
+      `${id === 'best_match' ? '' : '&models=' + id}&hourly=${HOURLY}&forecast_days=8&timezone=auto`), list);
+    const used = {};
+    await Promise.all(WAVE_MODELS.map(async m => {
+      try {
+        if (m.parts) {                                   // DWD ICON waves: EWAM where it covers, otherwise GWAM
+          for (const pid of m.parts) {
+            const d = await one(pid, WAVE_PARTS).catch(() => null);
+            if (d && has(d.hourly)) { data[m.id] = d.hourly; used[m.id] = pid; return; }
+          }
+          errs[m.id] = 'no data here';
+        } else {
+          const d = await one(m.id, WAVE_MODELS);
+          if (has(d.hourly)) data[m.id] = d.hourly; else errs[m.id] = 'no data here';
+        }
+      } catch (e) { errs[m.id] = e.message || 'error'; }
+    }));
+    S.used = used;
     S.data = data; S.errs = errs; S.key = k; S.ts = Date.now();
   }
 
@@ -74,7 +87,7 @@
       `</tbody></table></div>`;
     body.innerHTML = `
       ${chips()}
-      <p class="modelnote">${esc(m.note)}${m.regionName ? '' : ''}</p>
+      <p class="modelnote">${esc(m.note)}${S.used[m.id] ? ` <b>Showing ${S.used[m.id] === 'ewam' ? 'EWAM (European, about 5 km)' : 'GWAM (global, about 25 km)'} for this place.</b>` : ''}</p>
       <div class="wvnow">
         ${stat('Wave height', m1(c.h) + ' m')}${stat('Wave period', m1(c.p) + ' s')}${stat('Waves from', c.d == null ? '–' : arrow(c.d) + compass(c.d))}
         ${stat('Swell', c.sh == null ? '–' : m1(c.sh) + ' m · ' + m1(c.sp) + ' s')}${stat('Wind waves', m1(c.wh) + ' m')}${c.sst != null ? stat('Sea temperature', m1(c.sst) + '°C') : ''}
