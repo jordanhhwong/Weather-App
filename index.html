@@ -83,13 +83,20 @@
       <button data-l="waves">Waves</button>
     </div>
     <div class="mapctl">
-      <label class="chk"><input type="checkbox" id="mapAnim"> Animate flow</label>
+      <label class="chk">Flow animation <select id="mapFlow"><option value="off">Off</option><option value="light">Light</option><option value="normal">Normal</option></select></label>
+      <label class="chk">Overlay <input type="checkbox" id="mapOverlay" checked aria-label="Show overlay"><input type="range" id="mapOpacity" min="10" max="100" step="5" value="65" aria-label="Overlay opacity"></label>
       <label class="chk"><input type="checkbox" id="mapVals"> Show values</label>
       <label class="chk"><input type="checkbox" id="mapAuto"> Auto-scale colours</label>
       <label class="chk" id="mapWaveWrap" hidden>Wave model <select id="mapWave"></select></label>
       <label class="chk">Basemap <select id="mapBase"></select></label>
+      <button type="button" id="mapReload" class="mapreload" title="Fetch the map data again">↻ Reload map</button>
     </div>
-    <div class="mapwrap"><div id="map" aria-label="Weather map"></div><div id="mapMsg" class="mapmsg" hidden></div></div>
+    <form id="mapSearchForm" class="mapsearch" autocomplete="off">
+      <input id="mapSearchInput" type="search" placeholder="Search the map for a place, e.g. Lisbon" aria-label="Search the map for a place">
+      <button type="submit">Go</button>
+      <ul id="mapResults" class="results" hidden></ul>
+    </form>
+    <div class="mapwrap" id="mapBox"><div id="map" aria-label="Weather map"></div><div id="mapMsg" class="mapmsg" hidden></div></div>
     <div id="mapLegend" class="maplegend"></div>
     <div class="datebar">
       <button id="mapPrevDay" type="button" aria-label="Previous day">◀</button>

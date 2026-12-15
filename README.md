@@ -88,6 +88,14 @@ You can supply just a few; any missing file falls back to the Colour icon. Custo
 
 The service worker caches the app shell. After editing any file, bump `CACHE` in `sw.js` (e.g. `wx-shell-v8`) so installed copies pick up the change.
 
+## Map controls
+
+- **Search box above the map:** type a place and pick a result (or press Enter for the first one) and the map jumps there without changing your forecast place. A popup offers **Show forecast for here** if you want to switch the whole app to it.
+- **↻ Reload map** re-fetches the base map tiles and the forecast data for the current view, ignoring the cache (it costs about 117 API calls, so it pauses for a few seconds between uses).
+- **Flow animation:** Off, Light (default) or Normal. Light uses a few hundred thin streaks at about 30 frames a second; Normal is denser.
+- **Overlay:** a tick box to hide the colour layer and a slider for how strong it is.
+- **Position buttons** on the map: ⌖ centre on your place, ⟲ reset zoom, ⤢ expand or shrink the map, 🔒 lock or unlock it. On phones and tablets the map starts locked so one-finger scrolling moves the page; unlock it to pan. On desktop, the mouse wheel only zooms the map after you've clicked it. Your place is marked with a labelled pin.
+
 ## Rate limits
 
 Open-Meteo's free tier allows roughly 600 weighted calls a minute, and a request counts once per location, so the map grid (117 points) is expensive. The app keeps well under that: all requests go through a rolling budget that queues bursts instead of failing, a rate-limit reply is retried after a pause, the model comparison is kept per place (not re-fetched when you change model), clicking through models quickly only loads the last one, and the map only loads data once it is near the screen. Switching back to a model you've already viewed on the map reuses its cached data for 20 minutes. The limit is `API_BUDGET` in `app.js` if you want to change it.

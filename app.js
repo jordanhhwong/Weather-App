@@ -592,7 +592,8 @@ let mapTimer, mapPlayTimer, tileErrs = 0, tileErrTimer, mapVisible = true;
 const gridCache = {}, gridPending = {};
 const pad2 = n => String(n).padStart(2, '0');
 const isoLocal = d => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
-const mapState = { layer: 'temperature_2m', hour: 0, hod: new Date().getHours(), date: isoLocal(new Date()), anim: !reduceMotion, values: false, auto: false, range: null, waveModel: normWave(LS.get('wx.wave', 'best_match')) };
+const mapState = { layer: 'temperature_2m', hour: 0, hod: new Date().getHours(), date: isoLocal(new Date()), flow: LS.get('wx.mapflow', reduceMotion ? 'off' : 'light'), anim: false, overlay: true, opacity: LS.get('wx.mapop', 65), locked: LS.get('wx.maplock', null), big: false, values: false, auto: false, range: null, waveModel: normWave(LS.get('wx.wave', 'best_match')) };
+mapState.anim = mapState.flow !== 'off';
 const P = { parts: [], raf: null, ctx: null, vel: null, vw: 0, vh: 0, W: 0, H: 0 };
 
 const TEMP_STOPS = [[-15, [120, 80, 200]], [-5, [60, 120, 230]], [0, [80, 190, 230]], [8, [120, 200, 120]], [15, [250, 220, 90]], [25, [245, 150, 60]], [35, [220, 60, 50]]];
@@ -639,11 +640,55 @@ function setBase(id, auto) {
   $('#mapBase').value = b.id;
 }
 
+/* ---- position controls ---- */
+function setMapLock(lock, quiet) {
+  mapState.locked = lock; LS.set('wx.maplock', lock);
+  ['dragging', 'touchZoom', 'doubleClickZoom', 'boxZoom', 'keyboard'].forEach(h => map[h] && (lock ? map[h].disable() : map[h].enable()));
+  if (lock) map.scrollWheelZoom.disable();
+  const b = document.querySelector('.mapbtns [data-a="lock"]');
+  if (b) { b.textContent = lock ? '🔒' : '🔓'; b.classList.toggle('on', lock); b.title = lock ? 'Map locked so the page scrolls — tap to move the map' : 'Lock the map so the page scrolls'; }
+  if (lock && !quiet) { mapMsg('Map locked — tap 🔒 to pan it. Zoom buttons still work.'); setTimeout(() => mapMsg(''), 4500); }
+}
+function initMapButtons() {
+  const Ctl = L.Control.extend({
+    onAdd() {
+      const d = L.DomUtil.create('div', 'leaflet-bar mapbtns');
+      d.innerHTML = '<button type="button" data-a="centre" title="Centre on your place" aria-label="Centre on your place">⌖</button>' +
+        '<button type="button" data-a="reset" title="Reset zoom" aria-label="Reset zoom">⟲</button>' +
+        '<button type="button" data-a="expand" title="Expand the map" aria-label="Expand the map">⤢</button>' +
+        '<button type="button" data-a="lock" aria-label="Lock or unlock the map"></button>';
+      L.DomEvent.disableClickPropagation(d);
+      d.addEventListener('click', e => {
+        const a = e.target.closest('[data-a]'); if (!a) return;
+        const here = [state.loc.lat, state.loc.lon];
+        if (a.dataset.a === 'centre') map.setView(here, map.getZoom());
+        else if (a.dataset.a === 'reset') map.setView(here, 7);
+        else if (a.dataset.a === 'lock') setMapLock(!mapState.locked);
+        else if (a.dataset.a === 'expand') {
+          mapState.big = !mapState.big; $('#mapBox').classList.toggle('big', mapState.big);
+          a.textContent = mapState.big ? '⤡' : '⤢'; a.title = mapState.big ? 'Shrink the map' : 'Expand the map'; a.classList.toggle('on', mapState.big);
+          map.invalidateSize(); if (mapState.big) $('#mapBox').scrollIntoView({ block: 'start', behavior: 'smooth' });
+        }
+      });
+      return d;
+    }
+  });
+  new Ctl({ position: 'topleft' }).addTo(map);
+  // Touch screens start locked so one-finger scrolling moves the page, not the map; desktop wheel-zoom only works while the map has been clicked.
+  const touch = typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches;   // phones and tablets (Leaflet's own touch flag is true on desktops too)
+  setMapLock(mapState.locked == null ? !!touch : !!mapState.locked, mapState.locked != null || !touch);
+  if (mapState.locked == null && touch) { mapMsg('Map locked so the page scrolls — tap 🔒 to pan it'); setTimeout(() => mapMsg(''), 5000); }
+  map.scrollWheelZoom.disable();
+  map.on('click', () => { if (!mapState.locked) map.scrollWheelZoom.enable(); });
+  map.on('mouseout', () => map.scrollWheelZoom.disable());
+}
+
 /* ---- init ---- */
 function initMap() {
   if (typeof L === 'undefined') { $('#map').innerHTML = '<p class="muted" style="padding:16px">Map needs an internet connection.</p>'; return; }
   $('#mapBase').innerHTML = BASEMAPS.map(b => `<option value="${b.id}">${esc(b.name)}</option>`).join('');
-  $('#mapAnim').checked = mapState.anim;
+  $('#mapFlow').value = mapState.flow;
+  $('#mapOpacity').value = mapState.opacity;
   $('#mapWave').innerHTML = WAVE_MODELS.map(m => `<option value="${m.id}">${esc(m.name)}</option>`).join('');
   if (!WAVE_MODELS.some(m => m.id === mapState.waveModel)) mapState.waveModel = 'best_match';
   $('#mapWave').value = mapState.waveModel;
@@ -656,6 +701,10 @@ function initMap() {
   fieldCv = mk('wxfield', 250); partCv = mk('wxparticles', 260);
   P.ctx = partCv.getContext('2d');
   markerLayer = L.layerGroup().addTo(map);
+  placePin = L.circleMarker([state.loc.lat, state.loc.lon], { radius: 6, color: '#fff', weight: 2, fillColor: '#e4572e', fillOpacity: 1, interactive: false })
+    .bindTooltip(state.loc.name, { permanent: true, direction: 'right', offset: [8, 0], className: 'pinlabel' }).addTo(map);
+  initMapButtons();
+  applyOverlay();
 
   map.on('zoomstart', () => { fieldCv.style.visibility = 'hidden'; stopParticles(true); });
   map.on('movestart', () => stopParticles(true));
@@ -682,10 +731,10 @@ function mapWindow() {
   const iso = t => t.toISOString().slice(0, 10), last = iso(en > limit ? limit : en);
   return { st, startDate: iso(st), endDate: last < iso(st) ? iso(st) : last };
 }
-let mapNear = false, mapDirty = false;
-async function loadGrid() {
+let mapNear = false, mapDirty = false, placePin = null;
+async function loadGrid(force) {
   if (!map) return;
-  if (!mapNear) { mapDirty = true; return; }       // not on screen yet: it loads when you scroll to the map
+  if (!mapNear && force !== true) { mapDirty = true; return; }       // not on screen yet: it loads when you scroll to the map
   mapDirty = false;
   const w = mapWindow(), b = map.getBounds().pad(0.04), date = mapState.date, model = state.model;
   const south = Math.max(-85, b.getSouth()), north = Math.min(85, b.getNorth()), west = b.getWest(), east = b.getEast();
@@ -908,7 +957,8 @@ function resetParticles() {
   if (!map) return;
   stopParticles(true);
   const size = map.getSize(); placeCanvas(partCv, size); P.W = size.x; P.H = size.y;
-  const n = Math.max(300, Math.min(2200, Math.round(size.x * size.y / 420)));
+  // Light is the default: few, thin streaks so the map underneath stays readable and fast.
+  const n = mapState.flow === 'normal' ? Math.max(250, Math.min(1000, Math.round(size.x * size.y / 1100))) : Math.max(120, Math.min(450, Math.round(size.x * size.y / 2600)));
   P.parts = Array.from({ length: n }, () => { const p = spawn({}); p.age = Math.floor(Math.random() * p.life); return p; });
   startParticles();
 }
@@ -916,13 +966,15 @@ function startParticles() {
   if (P.raf || !map || !mapState.anim || document.hidden || !mapVisible || !P.vel) return;
   P.raf = requestAnimationFrame(frame);
 }
-function frame() {
+function frame(ts) {
   P.raf = null;
   if (!mapState.anim || document.hidden || !mapVisible || !P.vel) return;
+  if (ts - (P.last || 0) < 32) { P.raf = requestAnimationFrame(frame); return; }     // ~30 fps is plenty and halves the load
+  P.last = ts;
   const c = P.ctx, vel = P.vel, vw = P.vw, vh = P.vh;
   c.globalCompositeOperation = 'destination-out'; c.fillStyle = 'rgba(0,0,0,0.07)'; c.fillRect(0, 0, P.W, P.H);
   c.globalCompositeOperation = 'source-over';
-  c.lineWidth = 1.4; c.lineCap = 'round';
+  c.lineWidth = mapState.flow === 'normal' ? 1.4 : 1.1; c.lineCap = 'round';
   c.strokeStyle = (mapState.layer === 'cloud_cover') ? 'rgba(29,29,78,.75)' : 'rgba(255,255,255,.85)';
   c.beginPath();
   for (const p of P.parts) {
@@ -1033,19 +1085,39 @@ $('#mapPlay').addEventListener('click', () => {
   }, 600);
 });
 $('#mapAuto').addEventListener('change', e => { mapState.auto = e.target.checked; if (map) { drawField(); drawLegend(); } });
-$('#mapAnim').addEventListener('change', e => { mapState.anim = e.target.checked; if (mapState.anim) { resetParticles(); } else stopParticles(true); });
+$('#mapFlow').addEventListener('change', e => {
+  mapState.flow = e.target.value; mapState.anim = mapState.flow !== 'off'; LS.set('wx.mapflow', mapState.flow);
+  if (mapState.anim) resetParticles(); else stopParticles(true);
+});
+function applyOverlay() {
+  $('#mapBox').classList.toggle('nooverlay', !mapState.overlay);
+  if (fieldCv) fieldCv.style.opacity = mapState.opacity / 100;
+  if (partCv) partCv.style.opacity = Math.min(1, 0.35 + mapState.opacity / 100);
+}
+$('#mapOverlay').addEventListener('change', e => { mapState.overlay = e.target.checked; applyOverlay(); });
+$('#mapOpacity').addEventListener('input', e => { mapState.opacity = +e.target.value; LS.set('wx.mapop', mapState.opacity); if (!mapState.overlay) { mapState.overlay = true; $('#mapOverlay').checked = true; } applyOverlay(); });
+$('#mapReload').addEventListener('click', async e => {
+  if (!map) return;
+  const b = e.currentTarget; b.disabled = true; setTimeout(() => { b.disabled = false; }, 4000);
+  Object.keys(gridCache).forEach(k => delete gridCache[k]); Object.keys(gridPending).forEach(k => delete gridPending[k]);
+  mapMsg('Reloading map…');
+  if (baseLayer) baseLayer.redraw();                 // fetch the base map tiles again
+  await loadGrid(true);                              // and the forecast data for this view, bypassing the cache
+});
 $('#mapVals').addEventListener('change', e => { mapState.values = e.target.checked; drawMarkers(); });
 $('#mapBase').addEventListener('change', e => { if (map) setBase(e.target.value, false); });
 
 /* ---------- places ---------- */
 function setLocation(loc) {
   state.loc = loc; state.day = 0; state.data = null; state.cmp = null;
-  if (map) map.setView([loc.lat, loc.lon], map.getZoom());
+  if (map) { map.setView([loc.lat, loc.lon], map.getZoom()); if (placePin) { placePin.setLatLng([loc.lat, loc.lon]); placePin.setTooltipContent(loc.name || 'Selected place'); } }
   LS.set('wx.loc', loc);
   $('#place').textContent = loc.name;
   $('#now').innerHTML = '';
   $('#results').hidden = true;
   $('#searchInput').value = '';
+  if (findMarker) { findMarker.remove(); findMarker = null; }
+  $('#mapSearchInput').value = '';
   refresh();
 }
 
@@ -1067,6 +1139,40 @@ function pick(r) {
   setLocation({ name: r.name, admin: [r.admin1, r.country].filter(Boolean).join(', '), lat: +r.latitude.toFixed(4), lon: +r.longitude.toFixed(4) });
 }
 
+/* ---------- search on the map ---------- */
+let findMarker = null, mapSearchTimer;
+async function mapSearch(q, autoPick) {
+  const ul = $('#mapResults');
+  if (q.trim().length < 2) { ul.hidden = true; return; }
+  try {
+    const j = await getJSON(`https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(q.trim())}&count=6&language=en&format=json`);
+    const rs = j.results || [];
+    if (autoPick && rs.length) { mapGoto(rs[0]); return; }
+    ul.innerHTML = rs.length
+      ? rs.map((r, i) => `<li><button type="button" data-r="${i}">${esc(r.name)} <small>${esc([r.admin1, r.country].filter(Boolean).join(', '))}</small></button></li>`).join('')
+      : '<li><button type="button" disabled>No places found</button></li>';
+    ul._rs = rs; ul.hidden = false;
+  } catch { /* ignore transient search errors */ }
+}
+// Moves the map to a place without changing the forecast place; the popup offers to switch to it.
+function mapGoto(r) {
+  if (!map) return;
+  const loc = { name: r.name, admin: [r.admin1, r.country].filter(Boolean).join(', '), lat: +r.latitude.toFixed(4), lon: +r.longitude.toFixed(4) };
+  $('#mapResults').hidden = true; $('#mapSearchInput').value = loc.name;
+  map.setView([loc.lat, loc.lon], Math.max(map.getZoom(), 8));
+  if (findMarker) findMarker.remove();
+  const el = document.createElement('div'), b = document.createElement('button');
+  el.innerHTML = `<b>${esc(loc.name)}</b><br><small>${esc(loc.admin)}</small><br>`;
+  b.type = 'button'; b.className = 'popbtn'; b.textContent = 'Show forecast for here';
+  b.addEventListener('click', () => { map.closePopup(); setLocation(loc); });
+  el.appendChild(b);
+  findMarker = L.circleMarker([loc.lat, loc.lon], { radius: 7, color: '#fff', weight: 2, fillColor: '#1d4ed8', fillOpacity: 1 }).addTo(map).bindPopup(el, { closeButton: false }).openPopup();
+}
+$('#mapSearchInput').addEventListener('input', e => { clearTimeout(mapSearchTimer); mapSearchTimer = setTimeout(() => mapSearch(e.target.value, false), 300); });
+$('#mapSearchForm').addEventListener('submit', e => { e.preventDefault(); clearTimeout(mapSearchTimer); mapSearch($('#mapSearchInput').value, true); });
+$('#mapResults').addEventListener('click', e => { const b = e.target.closest('[data-r]'); if (b) mapGoto($('#mapResults')._rs[+b.dataset.r]); });
+document.addEventListener('click', e => { if (!e.target.closest('.mapsearch')) $('#mapResults').hidden = true; });
+
 /* ---------- events ---------- */
 $('#searchInput').addEventListener('input', e => { clearTimeout(searchTimer); searchTimer = setTimeout(() => search(e.target.value, false), 300); });
 $('#searchForm').addEventListener('submit', e => { e.preventDefault(); clearTimeout(searchTimer); search($('#searchInput').value, true); });
@@ -1075,7 +1181,7 @@ $('#results').addEventListener('click', e => {
   pick($('#results')._rs[+b.dataset.r]);
 });
 document.addEventListener('click', e => { if (!e.target.closest('.search')) $('#results').hidden = true; });
-document.addEventListener('keydown', e => { if (e.key === 'Escape') $('#results').hidden = true; });
+document.addEventListener('keydown', e => { if (e.key === 'Escape') { $('#results').hidden = true; $('#mapResults').hidden = true; } });
 $('#locateBtn').addEventListener('click', () => {
   if (!navigator.geolocation) return;
   navigator.geolocation.getCurrentPosition(
